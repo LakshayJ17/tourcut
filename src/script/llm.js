@@ -337,7 +337,10 @@ Then check the pictures. Each line plays over a shot from the SHOT LIST. The sho
           const l = lines[i];
           if (!l || !ids.includes(l.shot) || ["END"].includes(shot.shot) !== (l.shot === "END")) return shot;
           const moved = l.shot !== shot.shot || (l.action || "") !== (shot.action || "");
-          return moved ? { ...shot, shot: l.shot, action: l.action || "", type_text: l.type_text || "", ...(l.action ? { camera: "tour" } : l.shot !== shot.shot ? { camera: shot.camera } : {}) } : shot;
+          if (!moved) return shot;
+          // A shot turned into a text shot gets words from its own line, not the old shot's label.
+          const toText = l.shot === "STATEMENT" && shot.shot !== "STATEMENT";
+          return { ...shot, shot: l.shot, action: l.action || "", type_text: l.type_text || "", ...(toText ? { headline: firstWords(shot.voiceover), stat: "" } : {}), ...(l.action ? { camera: "tour" } : l.shot !== shot.shot ? { camera: shot.camera } : {}) };
         }) };
         const moved = trial.shots.filter((x, i) => x !== out.shots[i]).length;
         if (moved && (buildScenes(trial, catalog, capture, opts)?.length || 0) >= before) {
@@ -498,7 +501,12 @@ const wordsOf = (t) => new Set(String(t || "").toLowerCase().replace(/[^a-z0-9 ]
 const overlap = (a, b) => { let n = 0; for (const w of a) if (b.has(w)) n++; return n; };
 const secWords = (sec) => wordsOf([sec?.heading, sec?.text, ...(sec?.bullets || []), ...(sec?.items || []).map((i) => `${i.title} ${i.text || ""}`)].join(" "));
 const digitsOf = (x) => String(x || "").match(/\d[\d,.]*/)?.[0]?.replace(/,/g, "").replace(/\.$/, "") || "";
-const firstWords = (vo, n = 5) => String(vo).split(/[,.;:!?]/)[0].split(/\s+/).filter(Boolean).slice(0, n).join(" ");
+// A short on-screen phrase from a line: up to n words, never ending on a little word ("a", "to", "the").
+const firstWords = (vo, n = 5) => {
+  const w = String(vo).split(/[,.;:!?]/)[0].split(/\s+/).filter(Boolean).slice(0, n + 1);
+  while (w.length > 2 && (w.length > n || /^(a|an|the|to|of|and|or|for|with|in|on|at|by|your|our|their|its|that|this|is|are|be|can|will|achieve|get|make|help|helps)$/i.test(w.at(-1)))) w.pop();
+  return w.join(" ");
+};
 
 // Numbers shown on the site as cards ("25,000+" with its words underneath).
 function siteNumbers(capture) {
@@ -542,6 +550,12 @@ export function localCheck(out, catalog, capture, log = () => {}) {
     }
 
     const vw = vwOf(vo);
+    // A text shot showing a number's label (left over from a number shot) says the line instead.
+    if (c.kind === "statement" && nums.some((n) => n.label.toLowerCase().startsWith(String(s.headline || "").toLowerCase().slice(0, 14)) && String(s.headline || "").length >= 6)) {
+      log(`[dev] Built-in check: text shot "${s.headline}" was a leftover number label; now "${firstWords(vo)}"`);
+      s.headline = firstWords(vo);
+      fixes++;
+    }
     if (c.kind === "stat") {
       const d = digitsOf(s.stat);
       const label = /[a-z]{3}/i.test(String(s.headline || "").replace(s.stat, "")) ? s.headline : labelForNumber(s.stat, capture);
@@ -559,7 +573,11 @@ export function localCheck(out, catalog, capture, log = () => {}) {
           s.shot = "STATEMENT";
           s.stat = "";
           s.headline = firstWords(vo);
-        } else continue;
+        } else {
+          // No better number and no room for another text shot: keep it, with the words it counts.
+          if (label && label !== s.headline) s.headline = label;
+          continue;
+        }
         fixes++;
       }
     }
