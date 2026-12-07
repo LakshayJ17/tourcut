@@ -54,6 +54,37 @@ async function resolveWriter(name, capture, opts) {
   return null;
 }
 
+// Errors that mean "this AI can't answer now" (quota, rate limit, overloaded), not "bad request".
+const OUT_OF_TURNS = /quota|429|rate.?limit|resource.?exhausted|exhausted|too many requests|resting|overloaded|503|unavailable|busy|no .*model is answering/i;
+function chainChat(first, rest, resolve, log) {
+  let cur = first;
+  const queue = [...rest];
+  const used = [first.label];
+  const chat = async (req) => {
+    for (;;) {
+      try {
+        return await cur.chat(req);
+      } catch (e) {
+        if (!OUT_OF_TURNS.test(String(e?.message || e))) throw e;
+        let next = null;
+        while (queue.length && !next) {
+          const n = queue.shift();
+          try {
+            next = await resolve(n);
+          } catch (err) {
+            log(`[dev] ${n}: ${err.message}`);
+          }
+        }
+        if (!next) throw e;
+        log(`[dev] ${cur.label} is out of quota or busy; continuing with ${next.label}`);
+        cur = next;
+        used.push(next.label);
+      }
+    }
+  };
+  return { chat, labels: () => used };
+}
+
 export async function writeStoryboard(capture, opts, log = () => {}) {
   const slots = planShots(capture, opts);
   const choice = opts.writer || "auto";
@@ -70,8 +101,12 @@ export async function writeStoryboard(capture, opts, log = () => {}) {
     try {
       log("Reading your website and writing the script");
       log(`[dev] Writing with ${w.label}`);
-      const raw = await writeWithLLM(capture, opts, slots, w.chat, log);
-      return finalizeStoryboard({ ...raw, writer: w.label }, capture, opts);
+      // If this AI runs out of quota partway, the next available one carries on
+      // from the same step, so later steps (like the fact check) still happen.
+      const rest = order.slice(order.indexOf(name) + 1);
+      const chain = chainChat(w, rest, (n) => resolveWriter(n, capture, { ...opts, writer: "auto", log }), log);
+      const raw = await writeWithLLM(capture, opts, slots, chain.chat, log);
+      return finalizeStoryboard({ ...raw, writer: chain.labels().join(" + ") }, capture, opts);
     } catch (e) {
       log(`[dev] ${w.label} failed: ${e.message.split("\n")[0].slice(0, 160)}`);
     }

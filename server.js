@@ -20,6 +20,7 @@ import * as userKeys from "./src/auth/keys.js";
 import * as storage from "./src/storage.js";
 import { noteShape } from "./src/script/llm.js";
 import * as feedback from "./src/feedback.js";
+import { voiceRestingUntil } from "./src/gemini-tts.js";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 if (existsSync(path.join(root, ".env"))) process.loadEnvFile(path.join(root, ".env"));
@@ -99,7 +100,9 @@ app.use(express.static(PUBLIC, { index: false }));
 const jobs = new Map();
 const listeners = new Map(); // id -> Set(res)
 const queue = [];
-let busy = false;
+// How many videos are made at the same time (each uses its own browser and video encoder).
+const PARALLEL = Math.min(4, Math.max(1, Number(process.env.RENDER_PARALLEL) || 2));
+let running = 0;
 
 // Jobs made before accounts existed (or whose owner is gone) belong to the first admin.
 const ownerOf = (j) => (j.owner && auth.findUser(j.owner) ? j.owner : auth.firstAdmin()?.id || null);
@@ -146,8 +149,9 @@ function etaFor(j) {
   if (j.status === "running") return Math.round(remainingSeconds(j) / 5) * 5;
   if (j.status !== "queued") return null;
   const ahead = queue.slice(0, Math.max(0, (j.queuePos || 1) - 1)).reduce((a, q) => a + expectedSeconds(q.job, q.kind), 0);
-  const runningNow = [...jobs.values()].find((x) => x.status === "running");
-  return Math.round(((runningNow ? remainingSeconds(runningNow) : 0) + ahead + expectedSeconds(j)) / 5) * 5;
+  // Up to PARALLEL videos are made at once, so the work ahead is shared between them.
+  const busyNow = [...jobs.values()].filter((x) => x.status === "running").reduce((a, x) => a + remainingSeconds(x), 0);
+  return Math.round(((busyNow + ahead) / PARALLEL + expectedSeconds(j)) / 5) * 5;
 }
 
 async function persist(job) {
@@ -186,14 +190,22 @@ function enqueue(job, kind) {
   pump();
 }
 
-async function pump() {
-  if (busy || !queue.length) return;
-  busy = true;
-  const { job, kind } = queue.shift();
-  queue.forEach((q, i) => {
-    q.job.queuePos = i + 1;
-    touch(q.job);
-  });
+function pump() {
+  while (running < PARALLEL && queue.length) {
+    const next = queue.shift();
+    queue.forEach((q, i) => {
+      q.job.queuePos = i + 1;
+      touch(q.job);
+    });
+    running++;
+    runOne(next).finally(() => {
+      running--;
+      pump();
+    });
+  }
+}
+
+async function runOne({ job, kind }) {
   job.queuePos = 0;
   job.status = "running";
   job.error = undefined;
@@ -235,8 +247,7 @@ async function pump() {
       job.resumes = 0;
       ctx.log("Your script is ready to check");
       touch(job);
-      busy = false;
-      return pump();
+      return;
     }
     // A video made after a script review: its timing sample is both halves together.
     if (kind === "produce" && job.scriptSeconds && !job.makeSeconds && !job.resumes) job.makeSeconds = job.scriptSeconds + Math.round((Date.now() - startedAt) / 1000);
@@ -259,8 +270,6 @@ async function pump() {
     ctx.log(`[dev] Failed: ${e.message.split("\n")[0].slice(0, 400)}`);
   }
   touch(job);
-  busy = false;
-  pump();
 }
 
 // What the person sees when a video fails. The real error goes to the server console.
@@ -329,6 +338,7 @@ app.get("/api/config", requireUser, (req, res) => withUserKeys(keysOf(req.user),
     keys: { gemini: k.gemini, groq: k.groq }, // masked; raw keys never leave the server
     useKeys: k.useKeys,
     geminiVoices: !!getSettings().geminiKey,
+    geminiVoicesBackAt: voiceRestingUntil() ? new Date(voiceRestingUntil()).toISOString() : null,
     ...(isAdmin(req.user) ? { recommendedModel: RECOMMENDED_MODEL } : {}),
   });
 }));

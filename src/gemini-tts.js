@@ -3,6 +3,7 @@
 // with a director's note, so intonation and emphasis sound like real narration
 // rather than sentence-by-sentence reading.
 import { getSettings } from "./settings.js";
+import crypto from "node:crypto";
 
 const API = "https://generativelanguage.googleapis.com/v1beta";
 // 3.1 speaks at a natural pace; 3.8 tends to drawl, so it is the last resort.
@@ -20,7 +21,16 @@ export const GEMINI_VOICES = [
 export const geminiVoicesReady = () => !!getSettings().geminiKey;
 
 let working = null; // the model that answered last
-const exhausted = new Map(); // model -> time its quota should be back
+const exhausted = new Map(); // key fingerprint + model -> time its quota should be back
+const fp = (key) => crypto.createHash("sha256").update(String(key)).digest("hex").slice(0, 12);
+const slot = (key, model) => `${fp(key)}:${model}`;
+// When every voice model is used up for this person's key: the time it should be back, else 0.
+export function voiceRestingUntil() {
+  const key = getSettings().geminiKey;
+  if (!key) return 0;
+  const t = MODELS.map((m) => exhausted.get(slot(key, m)) || 0);
+  return t.every((x) => x > Date.now()) ? Math.min(...t) : 0;
+}
 const STYLE = {
   confident: "a confident, warm founder showing their product to a smart friend",
   friendly: "a friendly, relaxed person casually telling a friend about something they love, a little playful",
@@ -47,7 +57,7 @@ export async function geminiSpeakScript(lines, voiceName, { tone = "confident" }
 async function speakPrompt(prompt, voiceName, timeout = 90000) {
   const key = getSettings().geminiKey;
   if (!key) throw new Error("no Gemini key");
-  const order = (working ? [working, ...MODELS.filter((m) => m !== working)] : MODELS).filter((m) => !(exhausted.get(m) > Date.now()));
+  const order = (working ? [working, ...MODELS.filter((m) => m !== working)] : MODELS).filter((m) => !(exhausted.get(slot(key, m)) > Date.now()));
   let lastErr = Object.assign(new Error("Gemini's free voice quota is used up for today"), { quota: true });
   for (const model of order) {
     try {
@@ -63,7 +73,7 @@ async function speakPrompt(prompt, voiceName, timeout = 90000) {
       if (!r.ok) {
         const body = await r.text();
         // Free tier: a handful of voice requests per model per day. Don't keep asking.
-        if (r.status === 429) exhausted.set(model, Date.now() + (/PerDay/i.test(body) ? 6 * 3600e3 : 90e3));
+        if (r.status === 429) exhausted.set(slot(key, model), Date.now() + (/PerDay/i.test(body) ? 6 * 3600e3 : 90e3));
         throw new Error(`${model} ${r.status}: ${body.slice(0, 120)}`);
       }
       const j = await r.json();

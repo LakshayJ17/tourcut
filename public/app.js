@@ -584,7 +584,9 @@ function renderVoiceGrid() {
   const locked = (v) => v.id.startsWith("gemini:") && !config.geminiVoices;
   const note = list.some(locked)
     ? `<p class="hint voice-lock">These voices need your own Gemini key${config.useKeys === false ? " (your AI keys are off)" : ""}. <a href="#" data-open-keys>Open AI keys</a></p>`
-    : "";
+    : list.some((v) => v.id.startsWith("gemini:")) && config.geminiVoicesBackAt
+      ? `<p class="hint voice-lock">Today's free AI voice allowance is used up, so new videos use a built-in voice until about ${esc(new Date(config.geminiVoicesBackAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}.</p>`
+      : "";
   $("#voice-grid").innerHTML = note + list
     .map((v) => {
       if (locked(v)) return `<div class="voice locked" data-id="${esc(v.id)}" aria-disabled="true"><span class="vi"><b>${esc(v.name)}</b><small>${esc(v.desc || "")}</small></span></div>`;

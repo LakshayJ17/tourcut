@@ -350,6 +350,11 @@ Then check the pictures. Each line plays over a shot from the SHOT LIST. The sho
       log(`[dev] Fact check skipped (${e.message.slice(0, 80)})`);
     }
   }
+  // Built-in check: needs no AI, so it runs on every video, even when the AI is out of quota.
+  if (Array.isArray(out?.shots)) {
+    const n = localCheck(out, catalog, capture, log);
+    log(n ? `[dev] Built-in check fixed ${n} thing(s)` : "[dev] Built-in check: no problems");
+  }
   const structure = STRUCTURES[out?.structure] ? out.structure : suggested;
   let scenes = buildScenes(out, catalog, capture, opts);
   if (!scenes) {
@@ -486,6 +491,95 @@ function fallbackScenes(capture, opts, slots, out) {
 const words = (s) => String(s || "").split(/\s+/).filter(Boolean).length;
 // Item cards that can really be shown: on the page (not a carousel's off-screen slides) and big enough.
 const goodItems = (sec, pageW = 1440) => (sec?.items || []).filter((it) => it.x >= 0 && it.x + it.w <= pageW + 2 && it.w > 110 && it.h >= 90);
+
+// ---------- built-in check (no AI) ----------
+const STOP = new Set("that this with your from into have will what when then them they their there here more less than over every each about just also only been were which while where would could should most some much many make makes made".split(" "));
+const wordsOf = (t) => new Set(String(t || "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length >= 4 && !STOP.has(w)).map((w) => w.replace(/(ies|es|s|ing|ed)$/, "")));
+const overlap = (a, b) => { let n = 0; for (const w of a) if (b.has(w)) n++; return n; };
+const secWords = (sec) => wordsOf([sec?.heading, sec?.text, ...(sec?.bullets || []), ...(sec?.items || []).map((i) => `${i.title} ${i.text || ""}`)].join(" "));
+const digitsOf = (x) => String(x || "").match(/\d[\d,.]*/)?.[0]?.replace(/,/g, "").replace(/\.$/, "") || "";
+const firstWords = (vo, n = 5) => String(vo).split(/[,.;:!?]/)[0].split(/\s+/).filter(Boolean).slice(0, n).join(" ");
+
+// Numbers shown on the site as cards ("25,000+" with its words underneath).
+function siteNumbers(capture) {
+  const seen = new Set();
+  const out = [];
+  for (const p of capture.pages) for (const sec of p.sections) for (const it of sec.items || []) {
+    const t = String(it.title || "").trim();
+    if (!/^\D{0,2}\d[\d,.]*\S{0,4}$/.test(t) || seen.has(digitsOf(t))) continue;
+    const label = labelForNumber(t, capture);
+    if (label) (seen.add(digitsOf(t)), out.push({ stat: t, label }));
+  }
+  return out;
+}
+
+// Fixes, without any AI:
+//  - a number on screen that isn't what the line is about: switch to the site's number that is, or make it a text shot
+//  - a tour of a section the line has nothing to do with: move to the section the line describes
+//  - a sentence claiming a %, $ or "3x" figure the site never states: dropped when the line has other sentences
+export function localCheck(out, catalog, capture, log = () => {}) {
+  const byId = Object.fromEntries(catalog.map((c) => [c.id, c]));
+  const nums = siteNumbers(capture);
+  const used = new Set(out.shots.map((x) => x.shot));
+  const siteText = capture.pages.flatMap((p) => [p.title, p.description, ...p.sections.flatMap((x) => [x.heading, x.text, ...(x.bullets || []), ...(x.items || []).flatMap((i) => [i.title, i.text])])]).join(" ").replace(/(\d),(\d)/g, "$1$2");
+  // The brand's own name is in every section, so it says nothing about which one a line is about.
+  const brandWords = wordsOf(capture.brand?.name);
+  const vwOf = (t) => new Set([...wordsOf(t)].filter((w) => !brandWords.has(w)));
+  let fixes = 0;
+  for (const s of out.shots) {
+    const c = byId[s.shot];
+    if (!c) continue;
+    let vo = String(s.voiceover || "");
+
+    const claims = vo.match(/[^.!?]+[.!?]*/g) || [vo];
+    if (claims.length > 1) {
+      const keep = claims.filter((x) => !(x.match(/\$\s?\d[\d,.]*\s?[kmb]?|\d[\d,.]*\s?(%|percent|x\b|times\b)/gi) || []).some((m) => !siteText.includes(digitsOf(m))));
+      if (keep.length && keep.length < claims.length) {
+        log(`[dev] Built-in check: dropped an unsupported figure from "${vo.slice(0, 60)}"`);
+        s.voiceover = vo = keep.join(" ").replace(/\s+/g, " ").trim();
+        fixes++;
+      }
+    }
+
+    const vw = vwOf(vo);
+    if (c.kind === "stat") {
+      const d = digitsOf(s.stat);
+      const label = /[a-z]{3}/i.test(String(s.headline || "").replace(s.stat, "")) ? s.headline : labelForNumber(s.stat, capture);
+      const score = (dd, lab) => overlap(vw, wordsOf(lab)) + (dd && vo.replace(/,/g, "").includes(dd) ? 3 : 0);
+      const own = score(d, label);
+      const taken = new Set(out.shots.filter((x) => x !== s && x.shot === "STAT").map((x) => digitsOf(x.stat)));
+      const best = nums.filter((n) => !taken.has(digitsOf(n.stat)) && digitsOf(n.stat) !== d).map((n) => ({ n, k: score(digitsOf(n.stat), n.label) })).sort((a, b) => b.k - a.k)[0];
+      if (!own || (best && best.k > own)) {
+        if (best && best.k >= 1) {
+          log(`[dev] Built-in check: number "${s.stat}" swapped for "${best.n.stat}" to match "${vo.slice(0, 50)}"`);
+          s.stat = best.n.stat;
+          s.headline = best.n.label;
+        } else if (out.shots.filter((x) => x.shot === "STATEMENT").length < 2) {
+          log(`[dev] Built-in check: number "${s.stat}" didn't match its line; made it a text shot`);
+          s.shot = "STATEMENT";
+          s.stat = "";
+          s.headline = firstWords(vo);
+        } else continue;
+        fixes++;
+      }
+    }
+
+    if ((c.kind === "section" || c.kind === "hero") && !s.action) {
+      const own = overlap(vw, secWords(c.sec));
+      {
+        const alt = catalog.filter((x) => x.kind === "section" && !used.has(x.id)).map((x) => ({ x, k: overlap(vw, secWords(x.sec)) })).sort((a, b) => b.k - a.k)[0];
+        if (alt && alt.k >= 2 && alt.k >= own * 2 + 2) {
+          log(`[dev] Built-in check: "${vo.slice(0, 50)}" moved from ${s.shot} to ${alt.x.id}`);
+          used.delete(s.shot);
+          used.add(alt.x.id);
+          s.shot = alt.x.id;
+          fixes++;
+        }
+      }
+    }
+  }
+  return fixes;
+}
 
 // The site's own words beside a number ("25,000+ Leads booked by AI sales agent" -> "Leads booked by AI sales agent").
 export function labelForNumber(stat, capture) {
