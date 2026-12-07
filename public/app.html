@@ -226,11 +226,15 @@
           <div class="menu share-menu" id="share" hidden>
             <button type="button" class="btn" id="share-btn" aria-haspopup="true">Share <span class="caret">▾</span></button>
             <div class="menu-pop share-pop" id="share-pop" hidden>
-              <label class="share-toggle"><input type="checkbox" id="share-on"> <span><b>Share with a link</b><small>Anyone with the link can watch. The rest of your account stays private.</small></span></label>
+              <div class="share-head">
+                <div><b>Share this video</b><small>Anyone with the link can watch. The rest of your account stays private.</small></div>
+                <label class="switch" title="Share with a link"><input type="checkbox" id="share-on" aria-label="Share with a link"><span></span></label>
+              </div>
+              <p class="small muted" id="share-off-note">Sharing is off. Turn it on to get a link.</p>
               <div id="share-links" hidden>
-                <label class="share-field"><span class="label">Link</span><span class="row"><input id="share-url" readonly><button type="button" class="btn sm" data-copy="share-url">Copy</button></span></label>
-                <label class="share-field"><span class="label">Embed on a website</span><span class="row"><input id="share-embed" readonly><button type="button" class="btn sm" data-copy="share-embed">Copy</button></span></label>
-                <p class="small muted">Turn sharing off to stop the link working.</p>
+                <div class="share-field"><span class="label">Link</span><div class="row"><input id="share-url" readonly aria-label="Share link"><button type="button" class="btn sm" data-copy="share-url">Copy</button><a class="btn sm" id="share-open" href="#" target="_blank" rel="noopener">Open</a></div></div>
+                <div class="share-field"><span class="label">Embed on a website</span><div class="row"><input id="share-embed" readonly aria-label="Embed code"><button type="button" class="btn sm" data-copy="share-embed">Copy</button></div></div>
+                <p class="small muted">Turn sharing off and the link stops working.</p>
               </div>
             </div>
           </div>

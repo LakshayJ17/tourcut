@@ -398,7 +398,12 @@ function extractPageInfo() {
       const box = boxOf(el);
       if (box.w < 16 || box.h < 14 || box.w > 900) continue;
       if (out.some((o) => o.label === label)) continue;
-      out.push({ label, kind, ...box });
+      const sub = kind === "input" ? "input"
+        : el.getAttribute("role") === "tab" || el.closest("[role=tablist]") ? "tab"
+        : tag === "summary" || el.closest("details") ? "expand"
+        : el.hasAttribute("aria-expanded") || el.hasAttribute("aria-controls") || /accordion|faq|collaps|expand|toggle|switch/i.test(el.className + " " + (el.parentElement?.className || "")) ? "toggle"
+        : "button";
+      out.push({ label, kind, sub, ...box });
     }
     return out;
   };

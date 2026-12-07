@@ -277,19 +277,53 @@ export function geometryFor(scene, page, sec, capture) {
   const cta = (page.ctas || []).find((c) => c.y >= sec.y && c.y + c.h <= sec.y + sec.h && c.y < page.height) || null;
   const visibleAtEnd = cta && g.scroll && cta.y > g.scroll[1] + 60 && cta.y < g.scroll[1] + vh - 60;
   if (cta && (scene.type === "focus" || (scene.type === "browser" && visibleAtEnd))) g.cursor = { x: cta.x + cta.w / 2, y: cta.y + cta.h / 2 };
-  // Focal point for punch-in zooms on tour shots: the heading (or button) on screen at the end of the scroll.
+  // Focal point for punch-in zooms on tour shots: the item the line talks about if it
+  // names one, else the heading (or button) on screen at the end of the scroll.
   if (scene.type === "browser" && g.scroll) {
+    const named = itemsNamedIn(scene.voiceover, sec, page);
+    if (named.length) {
+      // Scroll so the named item is in view, then move in on it.
+      const it = named[0];
+      const to = clamp(it.y + Math.min(it.h, vh * 0.6) / 2 - vh * 0.5, 0, maxScroll);
+      if (to > g.scroll[0]) g.scroll[1] = to;
+    }
     const end = g.scroll[1];
+    const inView = (it) => it.y > end + 30 && it.y + Math.min(it.h, 220) < end + vh - 30;
     const hb = sec.headingBox;
     if (g.cursor) g.focal = { ...g.cursor };
+    else if (named.length && inView(named[0])) g.focal = { x: named[0].x + named[0].w / 2, y: named[0].y + Math.min(named[0].h, 300) / 2 };
     else if (hb && hb.y > end + 40 && hb.y + hb.h < end + vh - 40) g.focal = { x: hb.x + Math.min(hb.w, 700) / 2, y: hb.y + hb.h / 2 + 60 };
     else g.focal = { x: page.width / 2, y: end + vh * 0.45 };
+    // Hovers: the real cursor passes over the cards (or a button) the line is about, so
+    // the live page shows its hover states. Not when the shot already clicks something.
+    const onScreen = (it) => it.x >= 0 && it.x + it.w <= page.width + 2 && inView(it);
+    const cards = (named.length ? named : goodCards(sec, page)).filter(onScreen).slice(0, 2);
+    const btn = (sec.controls || []).filter((x) => x.kind !== "input" && onScreen(x)).slice(0, 1);
+    const hov = (cards.length ? cards : btn).map((it) => ({ x: it.x + it.w / 2, y: it.y + Math.min(it.h, 320) / 2 }));
+    if (hov.length && !(g.cursor && hov.length === 1 && Math.abs(hov[0].y - g.cursor.y) < 60)) g.hovers = hov;
   }
   if (scene.type === "focus" && g.cursor) {
     const f = g.focus;
     if (g.cursor.y < f.y || g.cursor.y > f.y + f.h || g.cursor.x < f.x || g.cursor.x > f.x + f.w) delete g.cursor;
   }
   return g;
+}
+
+// Cards and controls the line mentions by name, in the order it mentions them.
+const SMALL = new Set("that this with your from into have will what when then them they their there here more less than over every each about just also only been were which while where would could should most some much many".split(" "));
+const sigWords = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length >= 4 && !SMALL.has(w)).map((w) => w.replace(/(ies|es|s|ing|ed)$/, ""));
+const goodCards = (sec, page) => (sec?.items || []).filter((it) => it.x >= 0 && it.x + it.w <= page.width + 2 && it.w > 110 && it.h >= 90);
+function itemsNamedIn(vo, sec, page) {
+  const v = sigWords(vo);
+  if (!v.length) return [];
+  const pos = (it) => {
+    const w = sigWords(it.title);
+    if (!w.length) return -1;
+    const hits = w.filter((x) => v.includes(x));
+    // Short titles must match whole; longer ones need two words.
+    return hits.length >= Math.min(2, w.length) ? Math.min(...hits.map((x) => v.indexOf(x))) : -1;
+  };
+  return goodCards(sec, page).map((it) => ({ it, at: pos(it) })).filter((o) => o.at >= 0).sort((a, b) => a.at - b.at).map((o) => o.it);
 }
 
 export function pickCta(page) {

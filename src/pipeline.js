@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { captureSite } from "./capture.js";
 import { writeStoryboard, finalizeStoryboard, geometryFor } from "./script/index.js";
+import { wordsOf, overlap } from "./script/llm.js";
 import { synthesize, synthesizeGeminiScript, localStandIn, processVoice, VOICE_FX } from "./voice.js";
 import { geminiVoicesReady } from "./gemini-tts.js";
 import { generateMusic, MOODS, beatOf } from "./music.js";
@@ -165,6 +166,7 @@ export async function produce(job, capture, ctx) {
     // Captions show "linear.app", even though the voice says "linear dot app".
     s.captions = (vo?.captions || []).map((c) => ({ ...c, text: c.text.replace(/\b([a-z0-9-]+) dot ([a-z]{2,})\b/gi, "$1.$2") }));
     if (vo) clips.push({ file: vo.file, at: s.start + lead(i) });
+    s.beat = beatsFor(s);
     t = end;
   }
   const duration = +t.toFixed(3);
@@ -291,4 +293,71 @@ function toTour(sc, { page, sections }, capture) {
   delete sc.items;
   sc.bullets = [];
   Object.assign(sc, geometryFor(sc, page, sections[sc.section] || sections[0], capture));
+}
+
+// Beats: the moments inside a shot when the picture changes, taken from the spoken
+// phrases so what's on screen follows what's being said. The compositor and the
+// live filming both read these, so the overlays and the real page stay in step.
+//  - settle: the scroll has arrived (the first phrase introduces, the second gets specific)
+//  - move:   the camera moves in on the thing being talked about
+//  - act:    the click or typing lands as the control is named
+//  - hover:  the cursor reaches each card as its phrase starts
+const clampN = (v, a, b) => Math.max(a, Math.min(b, v));
+export function beatsFor(s) {
+  const d = s.dur, vs = s.voiceStart || 0;
+  const caps = (s.captions || []).map((c) => ({ start: c.start + vs, end: c.end + vs, text: c.text }));
+  // The first phrase introduces, the second gets specific: that's when the picture moves.
+  const second = caps[1]?.start ?? (caps[0] ? caps[0].start + (caps[0].end - caps[0].start) * 0.55 : d * 0.4);
+  const b = {};
+  if (s.type === "browser") {
+    b.settle = clampN(second, 1.4, Math.max(1.4, d - 1.0));
+    b.move = clampN(second, 1.2, Math.max(1.2, d - 1.4));
+    if (s.action) {
+      // The click (or typing) lands as the control is named, or as the line says to use it.
+      const label = wordsOf(s.action.label);
+      const verbs = /\b(type|typing|search|enter|click|tap|press|open|expand|switch|toggle|choose|pick|select|filter|ask|flip)\b/i;
+      const hit = caps.find((c) => overlap(wordsOf(c.text), label) >= 1) || caps.find((c) => verbs.test(c.text));
+      const at = hit ? hit.start - 0.1 : d * (s.action.kind === "input" ? 0.3 : 0.38);
+      b.act = clampN(at, 1.2, Math.max(1.5, d - 1.8));
+      b.settle = Math.min(b.settle, Math.max(0.8, b.act - 0.3));
+      s.actionAt = +(b.act / d).toFixed(3);
+    } else {
+      if (s.hovers?.length) {
+        // The cursor reaches the first card as the camera moves in, the next as its phrase starts.
+        const after = caps.filter((c) => c.start >= b.move + 0.5);
+        b.hover = [];
+        let t = b.move + 0.2;
+        s.hovers.forEach((_, i) => {
+          if (i) t = Math.max(t + 0.9, after[i - 1]?.start ?? t + 1.2);
+          b.hover.push(clampN(t, 0.5, Math.max(0.5, d - 0.3)));
+        });
+      }
+      if (s.cursor) {
+        b.arrive = clampN(Math.max((b.hover?.at(-1) ?? 0) + 0.9, s.hovers?.length ? d * 0.86 : s.focal ? d * 0.74 : d * 0.82), 0.8, Math.max(0.8, d - 0.25));
+        b.click = b.arrive + 0.08;
+      }
+    }
+  } else if (s.type === "focus") {
+    const after = d * 0.35 + 0.05; // the scroll has arrived
+    b.move = clampN(Math.max(second, after), after, Math.max(after, d - 1.4));
+    if (s.cursor) {
+      b.arrive = b.move + 0.8;
+      b.click = b.move + 1.05;
+    }
+  }
+  if (s.bullets?.length) {
+    // Each bullet lights up as its phrase is spoken (else in a steady rhythm).
+    b.bullets = s.bullets.map((t, i) => {
+      const hit = caps.find((c) => overlap(wordsOf(c.text), wordsOf(t)) >= 1);
+      return +(hit ? hit.start : 0.9 + i * 0.28).toFixed(2);
+    });
+  }
+  if (s.type === "stat") {
+    // The number finishes counting as it's said.
+    const digits = String(s.stat || "").replace(/[^\d]/g, "").slice(0, 3);
+    const hit = digits ? caps.find((c) => c.text.replace(/[^\d]/g, "").includes(digits)) : null;
+    if (hit) b.count = hit.end;
+  }
+  for (const k in b) if (typeof b[k] === "number") b[k] = +b[k].toFixed(2);
+  return b;
 }

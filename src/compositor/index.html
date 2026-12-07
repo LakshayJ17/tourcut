@@ -80,7 +80,7 @@ const el = (tag, cls, parent, style) => { const e = document.createElement(tag);
 const px = (v) => `${v}px`;
 const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
-let D, W, H, u, LAND, VERT, DYN, theme, frame, scenes = [], capEl, capBox, grainEl, fadeEl, leakEl, blobs = [];
+let D, W, H, u, LAND, VERT, DYN, theme, frame, scenes = [], capEl, capBox, grainEl, fadeEl, leakEl, blobs = [], ghostHi = null;
 let capKey = "";
 const T = 0.6; // transition length
 
@@ -155,6 +155,9 @@ window.__init = async function (data) {
     const c = document.createElement("canvas"); c.width = 40; c.height = 25;
     c.getContext("2d").drawImage(heroImg, 0, 0, heroImg.naturalWidth, heroImg.naturalWidth * 900 / 1440, 0, 0, 40, 25);
     ghost = c.toDataURL();
+    const c2 = document.createElement("canvas"); c2.width = 192; c2.height = 120;
+    c2.getContext("2d").drawImage(heroImg, 0, 0, heroImg.naturalWidth, heroImg.naturalWidth * 900 / 1440, 0, 0, 192, 120);
+    ghostHi = c2.toDataURL();
   }
 
   for (const s of data.scenes) scenes.push(buildScene(s, imgs, ghost));
@@ -388,13 +391,35 @@ function buildScene(s, imgs, ghost) {
   // never contradicts what's being said.
   if (s.type === "statement" || s.type === "stat") {
     const n = Number(String(s.id || "s1").slice(1)) || 1;
-    // Two looks, picked per scene: a solid accent field, or the brand background with an accent mark.
+    const first = D.scenes[0] === s;
+    // Two looks, alternating: the brand's accent as a full field, or the brand background.
     const onAccent = contrast(theme.accent, theme.bg) >= 1.6 && n % 2 === 1;
     const fieldBg = onAccent ? theme.accent : theme.bg;
     const ink = onAccent ? (lum(theme.accent) > 0.5 ? "#0b0b0d" : "#ffffff") : theme.fg;
     const hi = onAccent ? ink : theme.accent;
+    const lightInk = lum(fieldBg) < 0.5;
+    const orbC = onAccent ? (lightInk ? "#ffffff" : "#000000") : theme.accent;
     el("div", "layer", cam, { background: fieldBg });
-    const glow = el("div", "layer", cam, { background: `radial-gradient(60% 70% at 30% 35%, ${rgba(onAccent ? "#ffffff" : theme.accent, onAccent ? 0.16 : theme.dark ? 0.22 : 0.14)}, transparent 70%)` });
+    // The site itself, far out of focus, drifting behind the words: the brand's own
+    // colours and shapes, with nothing readable competing with the text.
+    const back = ghostHi ? el("div", "layer", cam, { backgroundImage: `url(${ghostHi})`, backgroundSize: "cover", backgroundPosition: "center 25%", opacity: onAccent ? 0.26 : theme.dark ? 0.3 : 0.38, filter: `blur(${12 * u}px) saturate(1.2)`, transform: "scale(1.3)", mixBlendMode: onAccent ? (lightInk ? "screen" : "multiply") : "normal" }) : null;
+    // A scrim keeps the words readable whatever the site looks like.
+    el("div", "layer", cam, { background: LAND
+      ? `linear-gradient(100deg, ${rgba(fieldBg, 0.94)} 0%, ${rgba(fieldBg, 0.72)} 50%, ${rgba(fieldBg, 0.3)} 100%)`
+      : `linear-gradient(180deg, ${rgba(fieldBg, 0.35)} 0%, ${rgba(fieldBg, 0.9)} 42%, ${rgba(fieldBg, 0.95)} 100%)` });
+    // Two soft lights in the brand's colours wander slowly across the field.
+    const orbs = [[0.78, 0.22, 1.0, onAccent ? 0.2 : theme.dark ? 0.34 : 0.2], [0.18, 0.92, 0.75, onAccent ? 0.12 : theme.dark ? 0.2 : 0.12]].map(([x, y, sz, al]) => {
+      const size = Math.max(W, H) * sz;
+      return { e: el("div", "blob", cam, { width: px(size), height: px(size), background: `radial-gradient(circle at center, ${rgba(orbC, al)} 0%, ${rgba(orbC, 0)} 60%)` }), x, y, size };
+    });
+    // A beam of light sweeps across as the words arrive.
+    const sweep = el("div", "layer", cam, { background: `linear-gradient(115deg, transparent 42%, ${rgba(orbC, onAccent ? 0.16 : 0.12)} 50%, transparent 58%)`, backgroundSize: "260% 100%", backgroundRepeat: "no-repeat", opacity: 0 });
+    // A small label and a rule that draws in give the card its place in the video.
+    const lx = W * (VERT ? 0.08 : 0.1), ly = H * (VERT ? 0.1 : 0.13);
+    const kick = el("div", "kicker txt", cam, LAND ? { left: px(lx), top: px(ly), fontSize: px(19 * u), color: rgba(ink, 0.72), opacity: 0, whiteSpace: "nowrap" } : { left: 0, right: 0, top: px(ly), textAlign: "center", fontSize: px(19 * u), color: rgba(ink, 0.72), opacity: 0, whiteSpace: "nowrap" });
+    kick.textContent = first ? D.brand.name : String(n).padStart(2, "0");
+    const ruleW = W * (LAND ? 0.11 : 0.18);
+    const rule = el("div", null, cam, { position: "absolute", left: LAND ? px(lx) : px(W / 2 - ruleW / 2), top: px(ly + 36 * u), height: px(3 * u), width: 0, background: hi, borderRadius: px(2 * u), transformOrigin: "50% 50%" });
     const wrap = el("div", "txt", cam, { left: px(W * (VERT ? 0.08 : 0.1)), right: px(W * (VERT ? 0.08 : 0.1)), top: 0, bottom: 0, display: "flex", flexDirection: "column", justifyContent: "center", alignItems: LAND ? "flex-start" : "center", textAlign: LAND ? "left" : "center" });
     let countEl = null, num = null, words = [], labelWords = [];
     if (s.type === "stat" && s.stat) {
@@ -424,17 +449,34 @@ function buildScene(s, imgs, ghost) {
       const t = num.dec ? v.toFixed(num.dec) : String(Math.round(v));
       return num.comma ? Number(t).toLocaleString("en-US", { minimumFractionDigits: num.dec, maximumFractionDigits: num.dec }) : t;
     };
+    // The words arrive with the voice, spread over the first spoken phrase.
+    const vs = s.voiceStart || 0;
+    const cap0 = (s.captions || [])[0];
+    const wStart = cap0 ? vs + cap0.start + 0.02 : 0.15;
+    const wStagger = clamp((cap0 ? cap0.end - cap0.start : 0.9) * 0.8 / Math.max(1, (words.length || labelWords.length) - 1), 0.05, 0.22);
+    // The number finishes counting as it's said.
+    const countEnd = (d) => (s.beat?.count ? Math.max(0.9, Math.min(s.beat.count, d - 0.4)) : Math.min(1.6, d * 0.45));
     sc.upd = (lt, d) => {
       const drift = easeInOutSine(range(lt, 0, d + T));
-      wrap.style.transform = `translateY(${(1 - drift) * 14 * u}px) scale(${1 + 0.025 * drift})`;
-      glow.style.transform = `translate(${drift * W * 0.06}px, ${drift * H * 0.04}px)`;
-      animateWords(words, lt, 0.08, 0.09, 0.6);
+      const leave = Math.pow(range(lt, d - 0.3, d + T * 0.6), 2);
+      wrap.style.transform = `translateY(${(1 - drift) * 14 * u - leave * 36 * u}px) scale(${1 + 0.03 * drift})`;
+      if (back) back.style.transform = `scale(${1.3 + 0.08 * drift}) translate(${-drift * W * 0.025}px, ${-drift * H * 0.03}px)`;
+      orbs.forEach((o, i) => { o.e.style.transform = `translate(${o.x * W - o.size / 2 + Math.sin(lt * 0.35 + i * 2) * W * 0.07}px, ${o.y * H - o.size / 2 + Math.cos(lt * 0.3 + i) * H * 0.07}px)`; });
+      const sp = range(lt, wStart - 0.15, wStart + 1.4);
+      sweep.style.opacity = sp > 0 && sp < 1 ? 1 : 0;
+      sweep.style.backgroundPosition = `${lerp(120, -20, easeInOutSine(sp))}% 0`;
+      const kp = easeOutCubic(range(lt, 0.1, 0.6));
+      kick.style.opacity = kp;
+      kick.style.transform = `translateY(${(1 - kp) * 10 * u}px)`;
+      rule.style.width = px(easeOutQuint(range(lt, 0.15, 1.1)) * ruleW);
+      animateWords(words, lt, wStart, wStagger, 0.55);
       if (countEl) {
-        const p = easeOutQuint(range(lt, 0.1, Math.min(1.6, d * 0.45)));
+        const ce = countEnd(d);
+        const p = easeOutQuint(range(lt, Math.max(0.1, ce - 1.6), ce));
         countEl.style.opacity = range(lt, 0.05, 0.3);
         countEl.style.transform = `translateY(${(1 - p) * 40 * u}px)`;
         if (num) countEl.textContent = `${num.pre}${fmtNum(num.val ? num.val * p : 0)}${num.post}`;
-        animateWords(labelWords, lt, 0.5, 0.06, 0.6);
+        animateWords(labelWords, lt, Math.max(0.5, ce - 0.9), wStagger, 0.6);
       }
     };
     return sc;
@@ -471,6 +513,14 @@ function buildScene(s, imgs, ghost) {
     // and stays on it, so the page's response (menu, typed text, result) is readable.
     const actPt = act && s.cursor ? toFrame(s.cursor.x, s.cursor.y, s1) : null;
     const actZ = DYN ? (LAND ? 1.5 : 1.34) : (LAND ? 1.26 : 1.18);
+    // Beats (from the spoken phrases, see pipeline.js): when the scroll settles, when the
+    // camera moves in, when the cursor reaches each card. Older timelines fall back to fixed fractions.
+    const bt = s.beat || {};
+    const hovPts = (s.hovers || []).map((h) => toFrame(h.x, h.y, s1));
+    const moveAt = (d) => bt.move ?? (s.type === "focus" ? d * 0.28 : d * 0.58);
+    const hovAt = (d) => bt.hover || hovPts.map((_, i) => moveAt(d) + 0.2 + i * 1.2);
+    // The punch-in goes to the first card the line talks about when there is one.
+    const punchPt = hovPts[0] || punch;
     // Lens: the frame's edges fall off while the camera is in close, pulling the eye in.
     const lens = el("div", null, root, { position: "absolute", inset: 0, zIndex: 45, pointerEvents: "none", opacity: 0 });
     // Glass sheen that sweeps across the window as it arrives.
@@ -482,15 +532,21 @@ function buildScene(s, imgs, ghost) {
     if (callout) callout.textContent = s.action.kind === "input" ? `Type: ${label}` : label;
     let path, clickAt = null, cursorFrom = 0.35;
     const vpBottom = L.y + L.bar + L.vpH;
-    const scrollEnd = (d) => (act ? Math.max(0.8, d * act - 0.45) : punch ? d * 0.56 : Math.max(1.2, d - 0.2));
+    const scrollEnd = (d) => (bt.settle != null ? (act ? Math.min(bt.settle, Math.max(0.8, d * act - 0.3)) : bt.settle) : act ? Math.max(0.8, d * act - 0.45) : punch ? d * 0.56 : Math.max(1.2, d - 0.2));
     if (s.type === "focus" && focusFr) {
       const tgt = s.cursor ? toFrame(s.cursor.x, s.cursor.y, s1) : { x: focusFr.x + focusFr.w * 0.3, y: focusFr.y + focusFr.h * 0.42 };
-      path = (d) => [{ t: 0, x: focusFr.x + focusFr.w * 0.95, y: Math.min(vpBottom - 40 * u, focusFr.y + focusFr.h + 140 * u) }, { t: d * 0.62, x: tgt.x, y: tgt.y }];
-      if (s.cursor) clickAt = (d) => d * 0.7;
+      path = (d) => [{ t: 0, x: focusFr.x + focusFr.w * 0.95, y: Math.min(vpBottom - 40 * u, focusFr.y + focusFr.h + 140 * u) }, { t: bt.arrive ?? d * 0.62, x: tgt.x, y: tgt.y }];
+      if (s.cursor) clickAt = (d) => bt.click ?? d * 0.7;
       cursorFrom = 0.25;
     } else if (punch) {
-      path = (d) => [{ t: 0, x: L.x + L.w * 0.7, y: L.y + L.bar + L.vpH * 0.62 }, { t: d * 0.5, x: L.x + L.w * 0.68, y: L.y + L.bar + L.vpH * 0.6 }, { t: d * 0.74, x: punch.x, y: punch.y }];
-      if (s.cursor) clickAt = (d) => d * 0.8;
+      path = (d) => {
+        const k = [{ t: 0, x: L.x + L.w * 0.7, y: L.y + L.bar + L.vpH * 0.62 }];
+        hovPts.forEach((p, i) => k.push({ t: hovAt(d)[i], x: p.x, y: p.y }));
+        if (s.cursor) { const tgt = toFrame(s.cursor.x, s.cursor.y, s1); k.push({ t: bt.arrive ?? d * 0.74, x: tgt.x, y: tgt.y }); }
+        else if (!hovPts.length) k.push({ t: d * 0.5, x: L.x + L.w * 0.68, y: L.y + L.bar + L.vpH * 0.6 }, { t: d * 0.74, x: punch.x, y: punch.y });
+        return k;
+      };
+      if (s.cursor) clickAt = (d) => bt.click ?? d * 0.8;
     } else if (act && s.cursor) {
       const tgt = toFrame(s.cursor.x, s.cursor.y, s1);
       path = (d) => [{ t: 0, x: L.x + L.w * 0.7, y: L.y + L.bar + L.vpH * 0.62 }, { t: Math.max(0.3, d * act - 0.7), x: L.x + L.w * 0.68, y: L.y + L.bar + L.vpH * 0.6 }, { t: Math.max(0.5, d * act - 0.12), x: tgt.x, y: tgt.y }];
@@ -522,17 +578,19 @@ function buildScene(s, imgs, ghost) {
       B.blur(B.vp, 0, DYN ? clamp(v / 260, 0, 9) * u : 0);
       let z = 1, cx = W / 2, cy = H / 2;
       if (s.type === "focus" && focusFr) {
-        const p = easeInOutCubic(range(lt, d * 0.28, d * 0.62));
+        const mv = moveAt(d);
+        const p = easeInOutCubic(range(lt, mv, mv + (DYN ? 1.0 : 1.4)));
         z = Math.pow(Z, p) * (1 + 0.012 * range(lt, d * 0.62, d + T));
         cx = lerp(W / 2, focusFr.x + focusFr.w / 2, p) + noise(5, lt * 0.6) * 3 * u * p;
         cy = lerp(H / 2, focusFr.y + focusFr.h / 2, p) + noise(6, lt * 0.6) * 3 * u * p;
-        const sp = range(lt, d * 0.5, d * 0.75);
+        const sp = range(lt, mv + 0.5, mv + 1.2);
         spot.style.boxShadow = `0 0 0 4000px rgba(0,0,0,${0.32 * sp}), 0 0 0 ${2 * u}px ${rgba(theme.dark ? "#ffffff" : "#000000", 0.22 * sp)}`;
       } else if (punch) {
-        const p = easeInOutCubic(range(lt, d * 0.58, d * 0.8));
+        const mv = moveAt(d);
+        const p = easeInOutCubic(range(lt, mv - 0.1, mv + (DYN ? 0.8 : 1.1)));
         z = Math.pow(punchZ, p) * (1 + 0.02 * easeInOutSine(range(lt, 0, d + T)));
-        cx = lerp(W / 2, punch.x, p * 0.85) + noise(7, lt * 0.4) * 5 * u;
-        cy = lerp(H / 2, punch.y, p * 0.85) + noise(8, lt * 0.4) * 4 * u;
+        cx = lerp(W / 2, punchPt.x, p * 0.85) + noise(7, lt * 0.4) * 5 * u;
+        cy = lerp(H / 2, punchPt.y, p * 0.85) + noise(8, lt * 0.4) * 4 * u;
       } else if (actPt) {
         const p = easeInOutCubic(range(lt, d * act - 0.35, d * act + 0.55));
         z = Math.pow(actZ, p) * (1 + 0.02 * easeInOutSine(range(lt, 0, d + T)));
@@ -593,7 +651,7 @@ function buildScene(s, imgs, ghost) {
       kicker.style.opacity = easeOutCubic(range(lt, 0.1, 0.6));
       animateWords(hw, lt, 0.2, 0.06, 0.75);
       marker(lt, 0.9);
-      bl.forEach((r, i) => { const p = easeOutQuint(range(lt, 0.9 + i * 0.28, 1.6 + i * 0.28)); r.style.opacity = p; r.style.transform = `translateX(${(1 - p) * -24 * u}px)`; });
+      bl.forEach((r, i) => { const t0 = s.beat?.bullets?.[i] ?? 0.9 + i * 0.28; const p = easeOutQuint(range(lt, t0, t0 + 0.7)); r.style.opacity = p; r.style.transform = `translateX(${(1 - p) * -24 * u}px)`; });
       const z = 1 + 0.025 * easeInOutSine(range(lt, 0, d + T));
       cam.style.transform = `translate(${W / 2 * (1 - z)}px, ${H / 2 * (1 - z)}px) scale(${z})`;
     };

@@ -1057,8 +1057,10 @@ async function loadStorage() {
 function renderShare(share) {
   $("#share-on").checked = !!share;
   $("#share-links").hidden = !share;
+  $("#share-off-note").hidden = !!share;
   $("#share-btn").classList.toggle("on", !!share);
   if (!share) return;
+  $("#share-open").href = `${location.origin}/v/${share.token}`;
   const fmt = lastJob?.options?.format || "16:9";
   const ratio = { "9:16": "177.78%", "1:1": "100%" }[fmt] || "56.25%";
   $("#share-url").value = `${location.origin}/v/${share.token}`;

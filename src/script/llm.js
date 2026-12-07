@@ -127,8 +127,9 @@ RULES FOR SHOTS
 SHOW IT WORKING
 - Some shots list things the viewer can see being used ("can use: ..."). When a line talks about that feature, set "action" to that control's exact label and the video will really click it (or type into it) on the live site, so the viewer sees the result appear, like a summary being generated or a search filtering results.
 - For a text box, also set "type_text" to a short, realistic thing a user would type there. Otherwise "type_text" is "".
-- Use actions where they show a feature better than words: usually 1 to 3 shots, only on "tour" camera shots. Otherwise "action" is "".
-- Time the line so it talks about the feature as it happens: say what you're doing, then what you get.
+- Seeing the site being used is what makes the video feel real. Whenever a shot lists things it "can use", prefer a "tour" shot that uses one of them: switching a tab, opening a question, typing a search, pressing a toggle. Aim for 2 to 4 interactions in a video when the site offers them, each on a different shot; only on "tour" camera shots. Otherwise "action" is "".
+- Time the line so it talks about the feature as it happens: say what you're doing, then what you get. Name the thing on screen early in the line (the tab, the question, the box you type in), because the click lands the moment you name it.
+- On any website shot the camera moves in on what the line names, so name the concrete thing the viewer is looking at early, then say what it means for them.
 
 STORY FLOW (the script must make sense heard with eyes closed)
 - Every line follows from the one before. A listener should never wonder "wait, what is this now?"
@@ -157,6 +158,7 @@ HOW TO WRITE
 - Headlines: 2–5 words of on-screen text that add to the voiceover (not a copy of it, not the site's heading). Use "" for TITLE and END.`;
 
 // Every place on the site the video could show, with a stable id for the model.
+const CTRL_WORD = { tab: "tab", expand: "opens", toggle: "toggle", button: "button", input: "text box" };
 export function shotCatalog(capture) {
   const out = [{ id: "TITLE", kind: "title", desc: "Title card: logo and product name." }];
   let n = 0;
@@ -174,7 +176,7 @@ export function shotCatalog(capture) {
         if (p.kind === "item") where = "an example item page (one post/product from the site; never name or summarize this specific item)";
         else if (p !== capture.pages[0]) where = `page ${new URL(p.url).pathname}`;
       } catch {}
-      const ctrls = (s.controls || []).slice(0, 6).map((c) => `"${c.label}" (${c.kind === "input" ? "text box" : "button"})`).join(", ");
+      const ctrls = (s.controls || []).slice(0, 8).map((c) => `"${c.label}" (${CTRL_WORD[c.sub] || (c.kind === "input" ? "text box" : "button")})`).join(", ");
       const cards = goodItems(s, p.width).length;
       const extras = [cleanBullets(s).length >= 2 ? "has bullets" : "", cards >= 3 ? `has ${cards} item cards` : "", ctrls ? `can use: ${ctrls}` : ""].filter(Boolean).join(", ");
       const desc = isFeed
@@ -413,6 +415,7 @@ export function buildScenes(out, catalog, capture, opts) {
   const fbIntro = fb.find((s) => s.type === "intro");
   let lastCam = "";
   const usedCams = {};
+  let autoActs = 0;
   let seed = 0;
   for (const ch of `${capture.url}|${shots.map((x) => x.voiceover).join("|")}`) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
   const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
@@ -463,7 +466,20 @@ export function buildScenes(out, catalog, capture, opts) {
       type = pool[Math.floor(rnd() * pool.length)] || "browser";
     }
     // A real interaction on the live site: only on tour shots, and only with a control this section has.
-    const ctrl = s.action ? (c.sec.controls || []).find((x) => x.label.toLowerCase() === String(s.action).trim().toLowerCase()) : null;
+    let ctrl = s.action ? (c.sec.controls || []).find((x) => x.label.toLowerCase() === String(s.action).trim().toLowerCase()) : null;
+    if (!ctrl && c.sec) {
+      const vw = wordsOf(vo);
+      const ctrls = c.sec.controls || [];
+      // The line names a control on this section: click it (typing needs words, so only if the writer gave them).
+      const named = ctrls.map((x) => ({ x, k: overlap(vw, wordsOf(x.label)) })).filter((o) => o.k >= Math.min(2, wordsOf(o.x.label).size) && o.k >= 1 && (o.x.kind !== "input" || s.type_text)).sort((a, b) => b.k - a.k)[0];
+      // A tab, FAQ question or toggle on a tour shot: use it (at most twice per video unless named).
+      const inPlace = ctrls.filter((x) => ["tab", "expand", "toggle"].includes(x.sub) && x.kind !== "input");
+      if (named) ctrl = named.x;
+      else if (type === "browser" && inPlace.length && autoActs < 2) {
+        ctrl = inPlace.map((x) => ({ x, k: overlap(vw, wordsOf(x.label)) })).sort((a, b) => b.k - a.k)[0].x;
+        autoActs++;
+      }
+    }
     if (ctrl) type = "browser";
     lastCam = type;
     usedCams[type] = (usedCams[type] || 0) + 1;
@@ -496,6 +512,7 @@ const words = (s) => String(s || "").split(/\s+/).filter(Boolean).length;
 const goodItems = (sec, pageW = 1440) => (sec?.items || []).filter((it) => it.x >= 0 && it.x + it.w <= pageW + 2 && it.w > 110 && it.h >= 90);
 
 // ---------- built-in check (no AI) ----------
+export { wordsOf, overlap };
 const STOP = new Set("that this with your from into have will what when then them they their there here more less than over every each about just also only been were which while where would could should most some much many make makes made".split(" "));
 const wordsOf = (t) => new Set(String(t || "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length >= 4 && !STOP.has(w)).map((w) => w.replace(/(ies|es|s|ing|ed)$/, "")));
 const overlap = (a, b) => { let n = 0; for (const w of a) if (b.has(w)) n++; return n; };

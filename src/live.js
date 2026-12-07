@@ -34,7 +34,8 @@ export function scrollCurve(s, dyn) {
     case "browser": {
       const act = s.action && s.actionAt ? s.actionAt : null;
       const punch = dyn && !!s.focal && !act;
-      const end = act ? Math.max(0.8, d * act - 0.45) : punch ? d * 0.56 : Math.max(1.2, d - 0.2);
+      const bt = s.beat || {};
+      const end = bt.settle != null ? (act ? Math.min(bt.settle, Math.max(0.8, d * act - 0.3)) : bt.settle) : act ? Math.max(0.8, d * act - 0.45) : punch ? d * 0.56 : Math.max(1.2, d - 0.2);
       return (lt) => lerp(s0, s1, (dyn ? easeInOutQuart : easeInOutSine)(range(lt, 0.45, end)));
     }
   }
@@ -43,6 +44,7 @@ export function scrollCurve(s, dyn) {
 // When the compositor's cursor clicks (so the real page can show the hover state).
 function clickTime(s, dyn) {
   if (!s.cursor) return null;
+  if (s.beat?.click != null && !s.action) return s.beat.click;
   if (s.type === "browser" && s.action && s.actionAt) return s.dur * s.actionAt;
   if (s.type === "focus") return s.dur * 0.7;
   if (s.type === "browser") return dyn && s.focal ? s.dur * 0.8 : s.dur * 0.86;
@@ -119,6 +121,10 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
         await fs.mkdir(outDir, { recursive: true });
         const n = Math.ceil((s.dur + T) * FPS);
         const click = clickTime(s, dyn);
+        // Cards the line talks about: the real mouse passes over each as the compositor's cursor does.
+        const hovers = s.type === "browser" && !s.action ? s.hovers || [] : [];
+        const hovAt = s.beat?.hover || hovers.map((_, i) => (s.beat?.move ?? s.dur * 0.58) + 0.2 + i * 1.2);
+        let hi = 0;
         let hovered = false, acted = false, target = null, typing = null;
         const t0 = Date.now();
         let rate = 1;
@@ -126,6 +132,10 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
           const lt = k / FPS;
           const y = curve(lt);
           const at = await scrollTo(y);
+          if (hi < hovers.length && lt >= hovAt[hi] - 0.3) {
+            const h = hovers[hi++];
+            await tab.mouse.move(h.x, h.y - at, { steps: 6 }).catch(() => {});
+          }
           if (click != null && !hovered && lt >= click - 0.35) {
             hovered = true;
             target = s.action ? await locate(tab, s.action, at) : null;
