@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin · Tourcut</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%2316130f'/><circle cx='16' cy='16' r='6' fill='%23e8461e'/></svg>">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/dashboard.css">
+  <link rel="stylesheet" href="/css/admin.css">
+</head>
+<body>
+  <header class="top sticky">
+    <a class="wordmark" href="/admin">Tourcut<small>Admin</small></a>
+    <nav>
+      <a href="/app">Studio</a>
+      <div class="menu" id="user-menu">
+        <button type="button" id="menu-btn" aria-haspopup="true"><span class="avatar" id="menu-avatar">·</span><span id="menu-email" class="hide-sm"></span><span class="caret">▾</span></button>
+        <div class="menu-pop" id="menu-pop" hidden>
+          <div class="who"><b id="pop-email"></b><span class="role-tag admin">admin</span></div>
+          <a href="/app">Studio</a>
+          <a href="/">About Tourcut</a>
+          <button type="button" id="logout">Log out</button>
+        </div>
+      </div>
+    </nav>
+  </header>
+
+  <div class="admin-shell">
+    <aside class="side">
+      <p class="kicker">Admin</p>
+      <a href="#overview" data-sec="overview">Overview</a>
+      <a href="#analytics" data-sec="analytics">Analytics</a>
+      <a href="#users" data-sec="users">Users <span class="count" id="n-users"></span></a>
+      <a href="#feedback" data-sec="feedback">Feedback <span class="count" id="n-feedback"></span></a>
+      <a href="#writers" data-sec="writers">Local AI &amp; writers</a>
+      <a href="#system" data-sec="system">System</a>
+    </aside>
+
+    <main class="panes">
+      <!-- overview -->
+      <section class="pane" id="sec-overview">
+        <div class="pane-head"><h1>Overview</h1><button class="btn sm" data-refresh>Refresh</button></div>
+        <div class="stats" id="stats"></div>
+        <div class="two">
+          <div>
+            <h2>Videos per person</h2>
+            <table class="table" id="per-user"></table>
+            <p class="hint">Videos are private to the person who made them. Admins see counts, not the videos.</p>
+          </div>
+          <div>
+            <h2>Script writers</h2>
+            <ul class="writers" id="writers-mini"></ul>
+            <p class="small muted" id="key-stats"></p>
+            <p class="small"><a href="#writers">Local AI and writers</a></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- analytics -->
+      <section class="pane" id="sec-analytics" hidden>
+        <div class="pane-head"><h1>Analytics</h1>
+          <div class="range" role="radiogroup" aria-label="Time range">
+            <button type="button" role="radio" data-days="7">7 days</button>
+            <button type="button" role="radio" data-days="30" aria-checked="true">30 days</button>
+            <button type="button" role="radio" data-days="90">90 days</button>
+          </div>
+        </div>
+        <section class="kpis" aria-label="Key numbers">
+          <div class="kpi"><p class="kpi-label">Videos made</p><p class="kpi-value" id="a-videos">–</p><p class="kpi-delta" id="ad-videos"></p></div>
+          <div class="kpi"><p class="kpi-label">Active people</p><p class="kpi-value" id="a-active">–</p><p class="kpi-delta" id="ad-active"></p></div>
+          <div class="kpi"><p class="kpi-label">New sign-ups</p><p class="kpi-value" id="a-signups">–</p><p class="kpi-delta" id="ad-signups"></p></div>
+          <div class="kpi"><p class="kpi-label">Finished successfully</p><p class="kpi-value" id="a-success">–</p><p class="kpi-delta" id="ad-success"></p></div>
+        </section>
+        <div class="grid2">
+          <section class="panel">
+            <div class="panel-head"><h2>Videos made per day</h2><p class="small muted" id="a-videos-sum"></p></div>
+            <div class="chart" id="a-chart-videos"></div>
+            <details class="as-table"><summary>Show as table</summary><div id="a-table-videos"></div></details>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><h2>People</h2>
+              <ul class="legend" aria-label="Legend"><li><i style="background:var(--series-1)"></i>Active</li><li><i style="background:var(--series-2)"></i>New sign-ups</li></ul>
+            </div>
+            <div class="chart" id="a-chart-people"></div>
+            <details class="as-table"><summary>Show as table</summary><div id="a-table-people"></div></details>
+          </section>
+        </div>
+        <div class="grid2">
+          <section class="panel">
+            <div class="panel-head"><h2>Plays and downloads</h2>
+              <ul class="legend" aria-label="Legend"><li><i style="background:var(--series-1)"></i>Plays</li><li><i style="background:var(--series-2)"></i>Downloads</li></ul>
+            </div>
+            <div class="chart" id="a-chart-views"></div>
+            <details class="as-table"><summary>Show as table</summary><div id="a-table-views"></div></details>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><h2>Most videos</h2><p class="small muted" id="a-makers-sum"></p></div>
+            <div id="a-makers"></div>
+            <p class="hint small muted">Counts only. Admins can't open other people's videos.</p>
+          </section>
+        </div>
+        <div class="grid3">
+          <section class="panel"><div class="panel-head"><h2>Formats</h2></div><div id="a-formats"></div></section>
+          <section class="panel"><div class="panel-head"><h2>Popular choices</h2></div><div id="a-style"></div></section>
+          <section class="panel"><div class="panel-head"><h2>Platform</h2></div><dl class="facts" id="a-facts"></dl></section>
+        </div>
+      </section>
+
+      <!-- users -->
+      <section class="pane" id="sec-users" hidden>
+        <div class="pane-head"><h1>Users</h1><span class="muted small" id="users-note"></span></div>
+        <table class="table" id="users-table"></table>
+        <p class="hint">New accounts get <b id="default-limit">10</b> videos a day. Each person also gets <b id="default-storage">5</b> GB for their videos; set a different amount in the Storage column. Admins have no limits. Disabling an account signs it out everywhere.</p>
+      </section>
+
+      <!-- writers -->
+      <section class="pane" id="sec-writers" hidden>
+        <div class="pane-head"><h1>Local AI &amp; writers</h1></div>
+        <p class="lede">Gemini and Groq keys are personal now: each person adds their own under <b>AI keys</b> in the studio, and they are only used for that person's videos. This page covers what runs on the machine itself and is shared by everyone.</p>
+        <div class="provs">
+          <div class="prov" id="prov-ollama">
+            <div class="prov-head"><b>Local AI with Ollama</b><span class="tag">offline</span><span class="tag ok" hidden>connected</span></div>
+            <p class="small" id="ollama-text">Checking Ollama.</p>
+            <div class="pull" id="ollama-pull" hidden><div class="meter"><span></span></div><span class="small mono" id="pull-text"></span></div>
+            <div><button class="btn" id="ollama-download" hidden>Download model</button></div>
+          </div>
+          <div class="prov" id="prov-claude">
+            <div class="prov-head"><b>Claude</b><span class="tag">paid</span><span class="tag ok" hidden>connected</span></div>
+            <p class="small muted">Used when <code>ANTHROPIC_API_KEY</code> is set in the server's environment.</p>
+          </div>
+          <div class="prov" id="prov-builtin">
+            <div class="prov-head"><b>Built-in</b><span class="tag ok">always on</span></div>
+            <p class="small muted">A basic writer that needs nothing. Used when no AI writer is connected.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- feedback -->
+      <section class="pane" id="sec-feedback" hidden>
+        <div class="pane-head"><h1>Feedback</h1>
+          <div class="fb-filters">
+            <span class="seg sm" id="fb-filter"><button type="button" data-v="open" class="on">To do</button><button type="button" data-v="all">All</button><button type="button" data-v="done">Done</button></span>
+            <button class="btn sm" data-refresh>Refresh</button>
+          </div>
+        </div>
+        <div class="fb-list" id="fb-list"></div>
+        <p class="hint">People send this from the studio. A video still is only included when the person chose to attach it.</p>
+      </section>
+
+      <!-- system -->
+      <section class="pane" id="sec-system" hidden>
+        <div class="pane-head"><h1>System</h1><button class="btn sm" data-refresh>Refresh</button></div>
+        <dl class="kv" id="system-kv"></dl>
+      </section>
+    </main>
+  </div>
+
+  <div class="tip" id="tip" role="tooltip" hidden></div>
+  <div class="fb-zoom" id="fb-zoom" hidden><img alt=""></div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/js/admin.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,605 @@
+// Captures a real website: high-resolution desktop + mobile screenshots,
+// page structure (sections, headings, CTAs), brand colors, fonts and logo.
+import { chromium, devices } from "playwright";
+import fs from "node:fs/promises";
+import path from "node:path";
+
+const DESKTOP = { width: 1440, height: 900 };
+const MAX_DESKTOP_HEIGHT = 7000; // css px (x2 DSF = 14000px image, under Chromium's 16384 limit)
+const MAX_MOBILE_HEIGHT = 5000; // css px (x3 DSF = 15000px)
+
+export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, onShot = () => {} } = {}) {
+  await fs.mkdir(outDir, { recursive: true });
+  const browser = await chromium.launch();
+  try {
+    const desktop = await browser.newContext({
+      viewport: DESKTOP,
+      deviceScaleFactor: 2,
+      locale: "en-US",
+      colorScheme: "light",
+    });
+    const page = await desktop.newPage();
+
+    log("Visiting your website");
+    const home = await capturePage(page, url, "p0", outDir, log);
+    onShot(home.image);
+
+    // Visit a couple of key internal pages (features, pricing, ...) for richer footage.
+    const pages = [home];
+    const candidates = rankInternalLinks(home.navLinks, home.url).slice(0, Math.max(0, maxPages - 1));
+    for (const [i, link] of candidates.entries()) {
+      try {
+        log(`Looking at the ${String(link.text || "next").slice(0, 40)} page`);
+        const p = await capturePage(page, link.href, `p${i + 1}`, outDir, log);
+        p.label = link.text;
+        pages.push(p);
+        onShot(p.image);
+      } catch (e) {
+        log(`[dev] Skipped ${link.href}: ${e.message.split("\n")[0]}`);
+      }
+    }
+    // Open one example item from a feed (a post, product, listing...): that's
+    // usually where features like summaries, previews or filters actually live,
+    // so the video can show them being used. Kept only if there's something to use.
+    try {
+      const origin = new URL(home.url).origin;
+      const item = pages
+        .flatMap((p) => p.sections.filter((x) => x.kind === "feed").flatMap((x) => x.items || []))
+        .map((it) => it.href)
+        .find((h) => { try { return h && new URL(h, origin).origin === origin && !pages.some((p) => p.url === new URL(h, origin).href); } catch { return false; } });
+      if (item) {
+        log("Opening an example from your site");
+        const p = await capturePage(page, new URL(item, origin).href, `p${pages.length}`, outDir, log);
+        if (p.sections.some((x) => (x.controls || []).length)) {
+          p.kind = "item";
+          p.label = "an example item";
+          pages.push(p);
+          onShot(p.image);
+        } else log(`[dev] Example item ${item} has nothing to interact with; not used`);
+      }
+    } catch (e) {
+      log(`[dev] Example item skipped: ${e.message.split("\n")[0]}`);
+    }
+    await desktop.close();
+
+    // Mobile capture of the home page.
+    let mobile = null;
+    try {
+      log("Checking how it looks on a phone");
+      const iphone = devices["iPhone 13"];
+      const mctx = await browser.newContext({ ...iphone, deviceScaleFactor: 3, locale: "en-US" });
+      const mpage = await mctx.newPage();
+      await gotoAndSettle(mpage, home.url);
+      await dismissOverlays(mpage);
+      await autoScroll(mpage, MAX_MOBILE_HEIGHT);
+      const h = Math.min(await mpage.evaluate(() => document.documentElement.scrollHeight), MAX_MOBILE_HEIGHT);
+      const file = "mobile.jpg";
+      await mpage.screenshot({
+        path: path.join(outDir, file),
+        type: "jpeg",
+        quality: 88,
+        fullPage: true,
+        clip: { x: 0, y: 0, width: iphone.viewport.width, height: h },
+      });
+      mobile = { image: file, width: iphone.viewport.width, height: h, viewportHeight: iphone.viewport.height };
+      onShot(file);
+      await mctx.close();
+    } catch (e) {
+      log(`[dev] Mobile capture skipped: ${e.message.split("\n")[0]}`);
+    }
+
+    const brand = deriveBrand(home);
+    const capture = { url: home.url, capturedAt: new Date().toISOString(), brand, pages, mobile };
+    await fs.writeFile(path.join(outDir, "capture.json"), JSON.stringify(capture, null, 2));
+    return capture;
+  } finally {
+    await browser.close();
+  }
+}
+
+export async function gotoAndSettle(page, url) {
+  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 });
+  await page.waitForLoadState("networkidle", { timeout: 12000 }).catch(() => {});
+  await page.waitForTimeout(800);
+}
+
+async function capturePage(page, url, id, outDir, log) {
+  await gotoAndSettle(page, url);
+  await dismissOverlays(page);
+  await autoScroll(page, MAX_DESKTOP_HEIGHT);
+  await dismissOverlays(page);
+
+  const info = await page.evaluate(extractPageInfo);
+  const height = Math.min(info.pageHeight, MAX_DESKTOP_HEIGHT);
+  const image = `${id}-desktop.jpg`;
+  await page.screenshot({
+    path: path.join(outDir, image),
+    type: "jpeg",
+    quality: 88,
+    fullPage: true,
+    clip: { x: 0, y: 0, width: DESKTOP.width, height },
+  });
+
+  // Viewport-sized slices at CSS scale, used when a vision model writes the script.
+  const shots = [];
+  for (let y = 0, n = 0; y < height && n < 6; y += DESKTOP.height, n++) {
+    const file = `${id}-shot${n}.jpg`;
+    await page.screenshot({
+      path: path.join(outDir, file),
+      type: "jpeg",
+      quality: 70,
+      scale: "css",
+      fullPage: true,
+      clip: { x: 0, y, width: DESKTOP.width, height: Math.min(DESKTOP.height, height - y) },
+    });
+    shots.push({ file, y });
+  }
+
+  // Logo: screenshot the header logo element if we can find one.
+  let logo = null;
+  if (id === "p0" && info.logoBox) {
+    try {
+      const b = info.logoBox;
+      logo = "logo.png";
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(200);
+      await page.screenshot({
+        path: path.join(outDir, logo),
+        omitBackground: true,
+        clip: { x: Math.max(0, b.x - 4), y: Math.max(0, b.y - 4), width: b.w + 8, height: b.h + 8 },
+      });
+    } catch {
+      logo = null;
+    }
+  }
+
+  const clip = (arr) => arr.filter((s) => s.y < height);
+  return {
+    id,
+    url: page.url(),
+    image,
+    width: DESKTOP.width,
+    height,
+    viewportHeight: DESKTOP.height,
+    shots,
+    logo,
+    ...info,
+    sections: clip(info.sections),
+    ctas: clip(info.ctas),
+  };
+}
+
+export async function dismissOverlays(page) {
+  // Click obvious consent buttons, then remove leftover fixed banners/modals.
+  const labels = /^(accept( all)?( cookies)?|allow all|agree|i agree|got it|ok(ay)?|i understand|continue|close)$/i;
+  try {
+    const buttons = await page.$$("button, a[role=button], [role=button]");
+    for (const b of buttons.slice(0, 200)) {
+      const t = ((await b.innerText().catch(() => "")) || "").trim();
+      if (t && t.length < 30 && labels.test(t) && (await b.isVisible().catch(() => false))) {
+        const inBanner = await b.evaluate((el) => {
+          for (let n = el; n && n !== document.body; n = n.parentElement) {
+            const s = (n.id + " " + n.className).toString().toLowerCase();
+            if (/cookie|consent|gdpr|privacy|banner|onetrust|cc-|cmp/.test(s)) return true;
+            const pos = getComputedStyle(n).position;
+            if (pos === "fixed" || pos === "sticky") return true;
+          }
+          return false;
+        });
+        if (inBanner) await b.click({ timeout: 1500 }).catch(() => {});
+      }
+    }
+  } catch {}
+  await page
+    .evaluate(() => {
+      const re = /cookie|consent|gdpr|onetrust|cc-banner|cmp|newsletter-popup|modal-backdrop|intercom|drift|crisp|hubspot-messages|chat-widget/i;
+      for (const el of document.querySelectorAll("body *")) {
+        const cs = getComputedStyle(el);
+        if (cs.position !== "fixed") continue;
+        const id = (el.id + " " + el.className).toString();
+        const r = el.getBoundingClientRect();
+        const big = r.width * r.height > window.innerWidth * window.innerHeight * 0.5;
+        const isHeader = r.top <= 1 && r.height < 140 && r.width > window.innerWidth * 0.8;
+        if (re.test(id) || (big && !isHeader) || (el.tagName === "IFRAME" && r.top > window.innerHeight * 0.5)) {
+          el.style.setProperty("display", "none", "important");
+        }
+      }
+      document.documentElement.style.overflow = "";
+      document.body.style.overflow = "";
+    })
+    .catch(() => {});
+  await page.waitForTimeout(200);
+}
+
+async function autoScroll(page, maxHeight) {
+  // Scroll through the page to trigger lazy loading and scroll-reveal animations.
+  await page.evaluate(async (maxH) => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const step = Math.round(window.innerHeight * 0.6);
+    for (let y = 0; y < Math.min(document.documentElement.scrollHeight, maxH); y += step) {
+      window.scrollTo(0, y);
+      await sleep(140);
+    }
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    await sleep(400);
+    window.scrollTo(0, 0);
+    await sleep(300);
+    // Force-reveal elements still hidden by scroll animations.
+    for (const el of document.querySelectorAll("[data-aos], .aos-init, .wow, .reveal, [class*=fade], [style*='opacity: 0']")) {
+      const cs = getComputedStyle(el);
+      if (parseFloat(cs.opacity) < 0.1) {
+        el.style.setProperty("opacity", "1", "important");
+        el.style.setProperty("transform", "none", "important");
+        el.style.setProperty("visibility", "visible", "important");
+      }
+    }
+    // Wait for images.
+    await Promise.race([
+      Promise.all([...document.images].filter((i) => !i.complete).map((i) => new Promise((r) => (i.onload = i.onerror = r)))),
+      sleep(4000),
+    ]);
+  }, maxHeight);
+  await page.waitForTimeout(500);
+}
+
+// Runs in the browser.
+function extractPageInfo() {
+  const clean = (s) => {
+    s = (s || "").replace(/\s+/g, " ").trim();
+    const m = s.match(/^(.{6,}?)\s*\1$/); // "Title Title" from hidden a11y duplicates
+    return m ? m[1] : s;
+  };
+  const meta = (sel) => document.querySelector(sel)?.getAttribute("content") || "";
+  const scrollY = window.scrollY;
+  const boxOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) };
+  };
+  const visible = (el) => {
+    const cs = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return cs.visibility !== "hidden" && cs.display !== "none" && parseFloat(cs.opacity) > 0.05 && r.width > 2 && r.height > 2;
+  };
+  const parseColor = (c) => {
+    const m = (c || "").match(/rgba?\(([^)]+)\)/);
+    if (!m) return null;
+    const [r, g, b, a = 1] = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
+    if (a < 0.5) return null;
+    return { r, g, b };
+  };
+  const hex = ({ r, g, b }) => "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+  const sat = ({ r, g, b }) => {
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    return mx === 0 ? 0 : (mx - mn) / mx;
+  };
+
+  // Heading text = visible, heading-sized text only (skips widgets/badges embedded in headings).
+  const headingText = (h) => {
+    const parts = [];
+    let max = 0;
+    const walker = document.createTreeWalker(h, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walker.nextNode()); ) {
+      const p = n.parentElement;
+      if (!p || !n.textContent.trim() || p.closest("[aria-hidden='true'], svg, button, [role=img]")) continue;
+      const cs = getComputedStyle(p);
+      if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) < 0.1) continue;
+      const fs = parseFloat(cs.fontSize);
+      max = Math.max(max, fs);
+      parts.push({ t: n.textContent, fs, inline: cs.display === "inline" });
+    }
+    let out = "";
+    for (const p of parts.filter((p) => p.fs >= max * 0.7)) out += out && !p.inline && !/\s$/.test(out) && !/^\s/.test(p.t) ? " " + p.t : p.t;
+    return clean(out) || clean(h.innerText);
+  };
+  // Paragraph text: line breaks inside an element are sentence boundaries.
+  const paraText = (el) =>
+    el.innerText
+      .split(/\n+/)
+      .map((l) => clean(l))
+      .filter(Boolean)
+      .map((l) => (/[.!?:,;]$/.test(l) ? l : l + "."))
+      .join(" ");
+
+  // Headings
+  const headings = [...document.querySelectorAll("h1, h2, h3")]
+    .filter(visible)
+    .map((h) => ({ tag: h.tagName.toLowerCase(), text: headingText(h).slice(0, 160), ...boxOf(h) }))
+    .filter((h) => h.text.length > 1);
+
+  // Sections: large horizontal blocks with a heading.
+  const vw = window.innerWidth;
+  const blocks = [...document.querySelectorAll("section, header, footer, main > *, body > div > *, [class*=section], [class*=Section], article")]
+    .filter(visible)
+    .map((el) => ({ el, ...boxOf(el) }))
+    .filter((b) => b.h > 160 && b.w > vw * 0.55 && b.h < 2600);
+  // Repeated cards inside a section (posts, products, topics, features...).
+  const findItems = (root) => {
+    let best = null;
+    const parents = [root, ...root.querySelectorAll("div, ul, ol, section, nav, main, article")].slice(0, 600);
+    for (const parent of parents) {
+      const kids = [...parent.children].filter(visible);
+      if (kids.length < 3) continue;
+      const groups = {};
+      for (const k of kids) (groups[k.tagName + "." + (k.classList[0] || "")] ??= []).push(k);
+      for (const g of Object.values(groups)) {
+        if (g.length < 3) continue;
+        // Only items really on the page: not scrolled off the side (carousels, marquees),
+        // and big enough to show something as a card.
+        const pageW = document.documentElement.clientWidth || innerWidth;
+        const onPage = g.filter((k) => { const b = boxOf(k); return b.w > 110 && b.h >= 90 && b.w < 1000 && b.h < 900 && b.x >= 0 && b.x + b.w <= pageW + 2; });
+        const boxes = onPage.map(boxOf);
+        if (boxes.length < 3) continue;
+        const linked = g.filter((k) => k.matches("a[href]") || k.querySelector("a[href]")).length;
+        const score = boxes.length + (linked >= 3 ? 2 : 0) + Math.min(boxes[0].w * boxes[0].h, 200000) / 100000;
+        if (!best || score > best.score) best = { els: onPage, score };
+      }
+    }
+    if (!best) return [];
+    return best.els.slice(0, 8).map((el) => {
+      const a = el.matches("a[href]") ? el : el.querySelector("a[href]");
+      const t = el.querySelector("h1, h2, h3, h4, h5, strong, [class*=title]");
+      return { ...boxOf(el), title: clean(t ? t.innerText : el.innerText.split("\n")[0]).slice(0, 90), href: a ? a.href : "", text: clean(el.innerText).slice(0, 240) };
+    });
+  };
+  // Is this section a feed of user/editorial content (blog posts, articles, products...)?
+  // Those should be described as a feature ("new posts land here"), never read out item by item.
+  const MONTH = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d{1,2}\b|\b\d{1,2} (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\b\d{4}-\d{2}-\d{2}\b|\b\d+ (days?|hours?|weeks?|months?) ago\b|\byesterday\b/i;
+  const feedScore = (heading, items, text) => {
+    let sc = 0;
+    if (/^(new|latest|recent|fresh|trending|popular|featured|top|editor'?s? picks?|most (read|popular|viewed))\b|\b(on the blog|from the blog|latest (posts|articles|stories|news)|recent (posts|articles|stories)|blog posts?|articles|stories|news|updates|what'?s new)\b/i.test(heading)) sc += 2;
+    if (items.length >= 3) {
+      const slugs = items.filter((i) => { try { const p = new URL(i.href).pathname; return /(post|blog|article|story|news|p|read|product|item|listing|watch|video)s?\//i.test(p) || (p.split("/").pop().match(/-/g) || []).length >= 3; } catch { return false; } }).length;
+      if (slugs >= 2) sc += 2;
+      if (items.filter((i) => MONTH.test(i.text) || /\b\d+ ?min(ute)?s? read\b/i.test(i.text)).length >= 2) sc += 2;
+      if (items.filter((i) => /\bby [A-Z][a-z]+/.test(i.text)).length >= 2) sc += 1;
+      if (items.every((i) => i.title.split(" ").length <= 3)) sc -= 2; // category tiles, not posts
+    } else if (MONTH.test(text) && /\bread\b/i.test(text)) sc += 1;
+    return sc;
+  };
+  const nounFor = (items, heading) => {
+    const s = (heading + " " + items.map((i) => i.href).join(" ")).toLowerCase();
+    if (/product|shop|store|item|collection/.test(s)) return "products";
+    if (/job|career|listing/.test(s)) return "listings";
+    if (/video|watch|episode/.test(s)) return "videos";
+    if (/news/.test(s)) return "stories";
+    if (/recipe/.test(s)) return "recipes";
+    if (/event/.test(s)) return "events";
+    if (/podcast/.test(s)) return "episodes";
+    return "posts";
+  };
+
+  // Things a viewer could see being used in the video: in-page buttons, tabs and
+  // search/text boxes. Never anything that signs in, buys, submits personal data
+  // or leaves the page.
+  const UNSAFE = /sign ?in|sign ?up|log ?in|log ?out|register|subscribe|newsletter|buy|checkout|\bpay|cart|order|delete|remove|download|install|contact|book|join|account|password|email|get started|start (writing|free|now)|try (it )?free|publish|submit|send|upload/i;
+  const controlsIn = (root) => {
+    const out = [];
+    for (const el of root.querySelectorAll("button, [role=button], [role=tab], summary, a[href], input, textarea")) {
+      if (out.length >= 24 || !visible(el)) continue;
+      const tag = el.tagName.toLowerCase();
+      const type = (el.getAttribute("type") || "").toLowerCase();
+      let kind = "button";
+      if (tag === "input" || tag === "textarea") {
+        if (!["", "text", "search"].includes(type)) continue;
+        kind = "input";
+      } else if (tag === "a") {
+        // Only links that stay on this page (anchors, JS toggles).
+        const href = el.getAttribute("href") || "";
+        if (!(href === "#" || href.startsWith("#") || href.startsWith("javascript:"))) continue;
+      } else if (tag === "button" && el.closest("form") && (type === "submit" || type === "")) {
+        // A plain button in a form usually submits it; only search forms are fine.
+        const f = el.closest("form");
+        if (!(f.getAttribute("role") === "search" || f.querySelector("input[type=search]"))) continue;
+      }
+      const label = clean(kind === "input" ? el.getAttribute("placeholder") || el.getAttribute("aria-label") || el.getAttribute("name") || "" : el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").slice(0, 50);
+      if (label.length < 2 || UNSAFE.test(label) || UNSAFE.test(el.getAttribute("href") || "")) continue;
+      if (/^[\d\s.,k+]+$/i.test(label) || /^(share|more|more actions|menu|close|open menu|skip|back|next|previous|prev|toggle)/i.test(label)) continue;
+      if (el.closest("header, nav, footer")) continue;
+      const box = boxOf(el);
+      if (box.w < 16 || box.h < 14 || box.w > 900) continue;
+      if (out.some((o) => o.label === label)) continue;
+      out.push({ label, kind, ...box });
+    }
+    return out;
+  };
+
+  // Keep the most specific non-overlapping blocks.
+  blocks.sort((a, b) => a.y - b.y || a.h - b.h);
+  const sections = [];
+  for (const b of blocks) {
+    const overlap = sections.find((s) => b.y < s.y + s.h - 40 && b.y + b.h > s.y + 40);
+    if (overlap) continue;
+    const head = b.el.querySelector("h1, h2, h3");
+    const paras = [...b.el.querySelectorAll("p, li")]
+      .filter(visible)
+      .map((p) => paraText(p))
+      .filter((t) => t.length > 25 && t.length < 400);
+    const bullets = [...b.el.querySelectorAll("li, h4, h3")]
+      .filter(visible)
+      .map((p) => clean(p.innerText))
+      .filter((t) => t.length > 3 && t.length < 70)
+      .slice(0, 8);
+    const tag = b.el.tagName.toLowerCase();
+    const idc = (b.el.id + " " + b.el.className).toString().toLowerCase();
+    const items = findItems(b.el);
+    const headText = head ? headingText(head) : "";
+    const fscore = feedScore(headText, items, clean(b.el.innerText).slice(0, 2000));
+    sections.push({
+      y: b.y,
+      h: b.h,
+      x: b.x,
+      w: b.w,
+      kind: tag === "footer" || /footer/.test(idc) ? "footer" : tag === "header" || /(^| )(nav|header)/.test(idc) ? "header" : fscore >= 2 ? "feed" : "content",
+      // A number card keeps its words, so a number on screen can say what it counts.
+      items: items.map(({ text, ...i }) => (/\d/.test(i.title) && i.title.length < 20 ? { ...i, text } : i)),
+      itemNoun: fscore >= 2 ? nounFor(items, headText) : "",
+      heading: head ? headingText(head).slice(0, 140) : "",
+      headingBox: head ? boxOf(head) : null,
+      text: paras.slice(0, 4).map((t) => (/[.!?:]$/.test(t) ? t : t + ".")).join(" ").slice(0, 600),
+      headingTag: head ? head.tagName.toLowerCase() : "",
+      bullets,
+      hint: idc.slice(0, 80),
+    });
+  }
+
+  // Always have a hero section covering the top of the page.
+  const h1El = [...document.querySelectorAll("h1")].find(visible);
+  const firstContent = sections.find((s) => s.kind !== "header" && s.y > 200);
+  if (!sections.some((s) => s.kind !== "header" && s.y < 400 && s.heading)) {
+    const heroParas = [...document.querySelectorAll("p")]
+      .filter(visible)
+      .map((p) => ({ t: paraText(p), y: boxOf(p).y }))
+      .filter((p) => p.y < 1100 && p.t.length > 20 && p.t.length < 300);
+    sections.unshift({
+      y: 0,
+      h: Math.min(firstContent ? firstContent.y : 1200, 1500),
+      x: 0,
+      w: vw,
+      kind: "hero",
+      heading: h1El ? headingText(h1El).slice(0, 140) : "",
+      headingBox: h1El ? boxOf(h1El) : null,
+      text: heroParas.map((p) => p.t).slice(0, 2).join(" "),
+      bullets: [],
+      items: [],
+      hint: "hero",
+    });
+  } else {
+    const first = sections.find((s) => s.kind !== "header");
+    if (first) first.kind = "hero";
+  }
+
+  // Usable controls, attached to the section they sit in.
+  const pageControls = controlsIn(document.body);
+  for (const sec of sections) sec.controls = pageControls.filter((c) => c.y >= sec.y && c.y < sec.y + sec.h);
+
+  // CTAs / buttons
+  const ctas = [...document.querySelectorAll("a, button")]
+    .filter(visible)
+    .map((el) => {
+      const cs = getComputedStyle(el);
+      const bg = parseColor(cs.backgroundColor);
+      return { text: clean(el.innerText).slice(0, 40), bg, ...boxOf(el), radius: cs.borderRadius };
+    })
+    .filter((c) => c.text.length >= 2 && c.w < 500 && c.h > 20 && c.h < 120)
+    .map((c) => ({ ...c, button: !!c.bg && sat(c.bg) > 0.0 && !(c.bg.r > 245 && c.bg.g > 245 && c.bg.b > 245) }))
+    .slice(0, 300);
+  const buttonCtas = ctas.filter((c) => c.button);
+
+  // Colors
+  const bodyBg = parseColor(getComputedStyle(document.body).backgroundColor) || parseColor(getComputedStyle(document.documentElement).backgroundColor) || { r: 255, g: 255, b: 255 };
+  const textColor = parseColor(getComputedStyle(document.body).color) || { r: 20, g: 20, b: 20 };
+  const accentCandidates = buttonCtas.map((c) => c.bg).filter((c) => sat(c) > 0.25);
+  const linkColors = [...document.querySelectorAll("a")].slice(0, 80).map((a) => parseColor(getComputedStyle(a).color)).filter((c) => c && sat(c) > 0.35);
+  const themeColor = meta('meta[name="theme-color"]');
+  // Coloured text (an accent word in the headline, numerals, labels): weighted by size and how often it appears.
+  const textAccent = (() => {
+    const tally = new Map();
+    for (const el of [...document.querySelectorAll("h1, h2, h3, h1 *, h2 *, h3 *, em, strong, b, span, i, p > a, li > a")].slice(0, 1500)) {
+      if (!visible(el) || !clean(el.innerText)) continue;
+      const cs = getComputedStyle(el);
+      const c = parseColor(cs.color);
+      if (!c || sat(c) < 0.3) continue;
+      const key = `${c.r},${c.g},${c.b}`;
+      tally.set(key, (tally.get(key) || 0) + Math.min(parseFloat(cs.fontSize) || 16, 72));
+    }
+    const best = [...tally.entries()].sort((x, y) => y[1] - x[1])[0];
+    if (!best || best[1] < 40) return null;
+    const [r, g, b] = best[0].split(",").map(Number);
+    return { r, g, b };
+  })();
+  const fromHex = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || "").trim()); return m ? { r: parseInt(m[1].slice(0, 2), 16), g: parseInt(m[1].slice(2, 4), 16), b: parseInt(m[1].slice(4), 16) } : parseColor(h); };
+  const metaTheme = themeColor ? fromHex(themeColor) : null;
+  const accent = accentCandidates[0] || textAccent || (metaTheme && sat(metaTheme) > 0.25 ? metaTheme : null) || linkColors[0] || null;
+
+  // Fonts
+  const h1 = document.querySelector("h1");
+  const headingFont = h1 ? getComputedStyle(h1).fontFamily : getComputedStyle(document.body).fontFamily;
+  const bodyFont = getComputedStyle(document.body).fontFamily;
+
+  // Logo
+  let logoBox = null;
+  const logoEl =
+    document.querySelector("header [class*=logo] img, header [class*=logo] svg, header a[href='/'] img, header a[href='/'] svg, [class*=logo] img, [class*=logo] svg, a[aria-label*=home i] svg, header img, nav img") ||
+    document.querySelector("img[alt*=logo i], svg[class*=logo i]");
+  if (logoEl && visible(logoEl)) {
+    const r = logoEl.getBoundingClientRect();
+    if (r.width > 16 && r.width < 420 && r.height > 12 && r.height < 160 && r.top + scrollY < 200)
+      logoBox = { x: Math.round(r.left), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) };
+  }
+  const icon = [...document.querySelectorAll("link[rel*=icon]")].map((l) => l.href).sort((a, b) => (b.includes("apple") ? 1 : 0) - (a.includes("apple") ? 1 : 0))[0] || "";
+
+  // Nav links
+  const navLinks = [...document.querySelectorAll("header a, nav a")]
+    .filter(visible)
+    .map((a) => ({ text: clean(a.innerText).slice(0, 40), href: a.href }))
+    .filter((l) => l.text && l.href.startsWith("http"));
+
+  const bodyText = clean((document.querySelector("main") || document.body).innerText).slice(0, 14000);
+
+  return {
+    title: clean(document.title),
+    description: clean(meta('meta[name="description"]') || meta('meta[property="og:description"]')),
+    ogTitle: clean(meta('meta[property="og:title"]')),
+    siteName: clean(meta('meta[property="og:site_name"]') || meta('meta[name="application-name"]')),
+    ogImage: meta('meta[property="og:image"]'),
+    themeColor,
+    headings: headings.slice(0, 60),
+    sections: sections.slice(0, 40),
+    ctas: (buttonCtas.length ? buttonCtas : ctas).slice(0, 40).map(({ bg, ...c }) => ({ ...c, bg: bg ? hex(bg) : null })),
+    colors: { background: hex(bodyBg), text: hex(textColor), accent: accent ? hex(accent) : null },
+    fonts: { heading: headingFont, body: bodyFont },
+    logoBox,
+    icon,
+    navLinks: navLinks.slice(0, 40),
+    bodyText,
+    pageHeight: document.documentElement.scrollHeight,
+  };
+}
+
+function rankInternalLinks(links, baseUrl) {
+  const base = new URL(baseUrl);
+  const seen = new Set([base.origin + base.pathname.replace(/\/$/, "")]);
+  const scored = [];
+  for (const l of links) {
+    let u;
+    try {
+      u = new URL(l.href);
+    } catch {
+      continue;
+    }
+    if (u.hostname.replace(/^www\./, "") !== base.hostname.replace(/^www\./, "")) continue;
+    const key = u.origin + u.pathname.replace(/\/$/, "");
+    if (seen.has(key) || u.hash && u.pathname === base.pathname) continue;
+    if (/login|signin|sign-in|signup|sign-up|register|account|legal|privacy|terms|careers|jobs|blog\/.|docs\/.|status|contact/i.test(u.pathname + l.text)) continue;
+    seen.add(key);
+    let score = 0;
+    if (/feature|product|platform|how|solution|tour|overview|why/i.test(u.pathname + " " + l.text)) score += 3;
+    if (/pricing|plans/i.test(u.pathname + " " + l.text)) score += 2;
+    if (/about|customers|integrations|use-case/i.test(u.pathname + " " + l.text)) score += 1;
+    score -= u.pathname.split("/").filter(Boolean).length * 0.3;
+    scored.push({ ...l, href: u.origin + u.pathname, score });
+  }
+  return scored.sort((a, b) => b.score - a.score).filter((l) => l.score > 0);
+}
+
+function deriveBrand(home) {
+  const host = new URL(home.url).hostname.replace(/^www\./, "");
+  const fromHost = host.split(".")[0];
+  const pretty = (s) => s.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  let name = home.siteName;
+  if (!name) {
+    const parts = (home.ogTitle || home.title).split(/\s[|–—·:-]\s/).map((s) => s.trim()).filter(Boolean);
+    const match = parts.find((p) => p.toLowerCase().replace(/\s/g, "").includes(fromHost.toLowerCase())) || parts.find((p) => p.split(" ").length <= 3);
+    name = match || pretty(fromHost);
+  }
+  if (name.length > 32) name = pretty(fromHost);
+  return {
+    name,
+    domain: host,
+    logo: home.logo,
+    icon: home.icon,
+    colors: home.colors,
+    themeColor: home.themeColor,
+    fonts: home.fonts,
+  };
+}

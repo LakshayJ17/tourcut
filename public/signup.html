@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign up · Tourcut</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%2316130f'/><circle cx='16' cy='16' r='6' fill='%23e8461e'/></svg>">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/auth.css">
+</head>
+<body class="auth">
+  <header class="top">
+    <a class="wordmark" href="/">Tourcut</a>
+    <nav><span class="muted small hide-sm">Have an account?</span><a class="btn sm" href="/login">Log in</a></nav>
+  </header>
+  <main class="auth-main">
+    <form class="auth-card" id="auth-form" data-mode="signup" novalidate>
+      <p class="kicker">Create an account</p>
+      <h1>Make your first video.</h1>
+      <div class="field"><label for="email">Email</label><input type="email" id="email" name="email" autocomplete="email" required autofocus></div>
+      <div class="field"><label for="password">Password</label><input type="password" id="password" name="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></div>
+      <p class="error" id="auth-error" role="alert" hidden></p>
+      <button class="btn tally lg wide" id="auth-go" type="submit">Create account <span class="arrow">→</span></button>
+      <p class="switch small muted">Already signed up? <a href="/login">Log in</a>. Your videos are private to your account.</p>
+    </form>
+    <aside class="auth-side">
+      <p class="kicker">What you get</p>
+      <ul class="ticks">
+        <li>A finished product video from one link</li>
+        <li>Script, voice, music and captions included</li>
+        <li>Widescreen, vertical and square</li>
+        <li>Your own private library</li>
+      </ul>
+    </aside>
+  </main>
+  <script src="/js/auth.js" type="module"></script>
+  <script src="/js/pw-toggle.js"></script>
+</body>
+</html>

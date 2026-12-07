@@ -1,0 +1,1241 @@
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+// Every request goes through api(): JSON content-type on writes, and a trip to /login if the session ended.
+async function api(url, opts = {}) {
+  const o = { ...opts, headers: { ...(opts.headers || {}) } };
+  if (o.method && o.method !== "GET") o.headers["content-type"] = "application/json";
+  const r = await fetch(url, o);
+  if (r.status === 401) {
+    location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+    throw new Error("Please log in again.");
+  }
+  return r;
+}
+let me = null;
+const isAdmin = () => me?.role === "admin";
+const STAGES = ["capture", "script", "voice", "music", "render", "mix"];
+const TYPE_LABEL = { intro: "Title", browser: "Tour", focus: "Zoom", split: "Feature", phone: "Mobile", montage: "Showcase", outro: "End card", statement: "Statement", stat: "Number" };
+const STRUCT_LABEL = { problem: "Problem, then the fix", cold_open: "Cold open", big_idea: "One big idea", walkthrough: "Step-by-step walkthrough", persona: "Who it's for", proof: "Proof first", contrast: "Old way vs. new way" };
+const WRITER_LABEL = { auto: "Auto", gemini: "Gemini", groq: "Groq", ollama: "Local AI", claude: "Claude", builtin: "Built-in" };
+
+let config = null;
+let current = null;
+let es = null;
+let lastJob = null;
+let renderedKey = "";
+
+// ---------- options state (remembered between visits) ----------
+const DEFAULTS = { review: true, preset: "", aiDirect: true, sfx: true, live: true, length: 60, tone: "confident", writer: "auto", notes: "", format: "16:9", style: "dynamic", captionStyle: "karaoke", voice: "orig:aria", voiceFx: "natural", pitch: 0, speed: 1, music: "auto", fps: 30, resolution: "1080", quality: "high" };
+const opt = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("sitereel:opts") || "{}") };
+const saveOpt = () => {
+  localStorage.setItem("sitereel:opts", JSON.stringify(opt));
+  summary();
+};
+
+// Starting points. Each sets a few choices; the server also uses it to steer the script.
+const PRESETS = {
+  launch: { length: 45, format: "16:9", tone: "energetic", style: "dynamic", captionStyle: "bold", music: "auto" },
+  explainer: { length: 90, format: "16:9", tone: "confident", style: "smooth", captionStyle: "pill", music: "auto" },
+  social: { length: 30, format: "9:16", tone: "friendly", style: "dynamic", captionStyle: "karaoke", music: "auto" },
+};
+const syncGroups = () => $$("[data-name]").forEach((g) => $$("[data-v]", g).forEach((b) => b.classList.toggle("on", String(opt[g.dataset.name]) === b.dataset.v)));
+function applyPreset(id) {
+  opt.preset = id;
+  if (PRESETS[id]) Object.assign(opt, PRESETS[id]);
+  syncGroups();
+  $$("#music-tiles .tile").forEach((x) => x.classList.toggle("on", x.dataset.v === opt.music));
+  syncPresets();
+  saveOpt();
+  directState();
+}
+const syncPresets = () => $$("#presets .preset").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.preset === (opt.preset || ""))));
+
+// ---------- init ----------
+async function init() {
+  const [c, m] = await Promise.all([api("/api/config").then((r) => r.json()), api("/api/auth/me").then((r) => r.json())]);
+  config = c;
+  me = m.user;
+  renderMe();
+  if (!config.voices.some((v) => v.id === opt.voice) && !opt.voice.startsWith("mix:")) opt.voice = DEFAULTS.voice;
+
+  // editor tabs (arrow keys move between them)
+  $$(".tabs .tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
+  $(".tabs").addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const next = $(".tabs .tab:not(.on)");
+    showTab(next.dataset.tab);
+    next.focus();
+  });
+
+  // presets + script review
+  $("#presets").addEventListener("click", (e) => {
+    const b = e.target.closest(".preset");
+    if (b) applyPreset(b.dataset.preset);
+  });
+  syncPresets();
+  $("#review").checked = !!opt.review;
+  $("#review").addEventListener("change", (e) => ((opt.review = e.target.checked), saveOpt(), goLabel()));
+  goLabel();
+
+  // tones
+  $("#tone-seg").innerHTML = config.tones.map((t) => `<button type="button" data-v="${t.id}">${esc(t.label)}</button>`).join("");
+
+  // generic segmented / tile groups bound to opt[name]
+  for (const g of $$("[data-name]")) {
+    const name = g.dataset.name;
+    const sync = () => $$("[data-v]", g).forEach((b) => b.classList.toggle("on", String(opt[name]) === b.dataset.v));
+    g.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-v]");
+      if (!b) return;
+      const v = b.dataset.v;
+      opt[name] = name === "length" || name === "fps" ? Number(v) : v === "true" ? true : v === "false" ? false : v;
+      if (opt.preset && name in (PRESETS[opt.preset] || {}) && PRESETS[opt.preset][name] !== opt[name]) (opt.preset = ""), syncPresets();
+      sync();
+      saveOpt();
+      directState();
+    });
+    sync();
+  }
+
+  // Touching a setting the AI would pick switches to manual choices.
+  $$(".row.ai-row").forEach((r) =>
+    r.addEventListener("click", (e) => {
+      if (!document.body.classList.contains("ai-on") || !e.target.closest("button, input, select")) return;
+      if (e.target.closest(".play, #preview-current, #mix-play")) return;
+      opt.aiDirect = false;
+      $$('[data-name="aiDirect"] [data-v]').forEach((b) => b.classList.toggle("on", b.dataset.v === "false"));
+      saveOpt();
+      directState();
+      toast("Switched to your own choices");
+    }, true),
+  );
+
+  // notes
+  $("#notes").value = opt.notes;
+  $("#notes").addEventListener("input", (e) => ((opt.notes = e.target.value), saveOpt()));
+
+  // writer
+  renderWriters();
+  $("#writer").addEventListener("change", (e) => {
+    opt.writer = e.target.value;
+    saveOpt();
+    writerHint();
+  });
+
+  // voices
+  buildVoiceUI();
+
+  // music
+  const tracks = [
+    ["auto", "Matched to tone", "Composed for each video"],
+    ...config.moods.map((m) => [m.id, m.label, `${m.desc}`]),
+    ...config.tracks.map((t) => [`file:${t}`, t.replace(/\.[^.]+$/, ""), "From your music folder"]),
+    ["none", "No music", "Voice only"],
+  ];
+  $("#music-tiles").innerHTML = tracks.map(([v, l, s]) => `<button type="button" class="tile" data-v="${esc(v)}"><b>${esc(l)}</b><span>${esc(s)}</span></button>`).join("");
+  $("#music-tiles").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-v]");
+    if (!b) return;
+    opt.music = b.dataset.v;
+    $$("#music-tiles .tile").forEach((x) => x.classList.toggle("on", x === b));
+    saveOpt();
+  });
+  $$("#music-tiles .tile").forEach((x) => x.classList.toggle("on", x.dataset.v === opt.music));
+
+  // re-render selects
+  $("#rr-voice").innerHTML = voiceOptions();
+  $("#rr-music").innerHTML = [["auto", "Music matched to tone"], ...config.moods.map((m) => [m.id, `${m.label} music`]), ...config.tracks.map((t) => [`file:${t}`, t]), ["none", "No music"]].map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+  $("#rr-tone").innerHTML = config.tones.map((t) => `<option value="${t.id}">${esc(t.label)}</option>`).join("");
+  $("#rr-fx").innerHTML = config.voiceFx.map((f) => `<option value="${f.id}">${esc(f.label)}</option>`).join("");
+
+  // events
+  $("#create-form").addEventListener("submit", create);
+  $("#new-video").addEventListener("click", (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    showCreate();
+    $("#url").focus();
+  });
+  $("#delete-video").innerHTML = ICON.trash;
+  $("#delete-video").addEventListener("click", () => current && deleteVideo(current));
+  $("#lib-toggle").addEventListener("click", () => sideOpen(!document.body.classList.contains("side-open")));
+  $("#side-bg").addEventListener("click", () => sideOpen(false));
+  window.addEventListener("popstate", route);
+  $("#rerender").addEventListener("click", rerender);
+  initShare();
+  $("#open-account").addEventListener("click", () => (closeMenu(), openDrawer()));
+  $("#open-keys").addEventListener("click", () => (closeMenu(), openKeys()));
+  $("#open-feedback").addEventListener("click", () => (closeMenu(), openFeedback(false)));
+  $("#video-feedback").addEventListener("click", () => openFeedback(true));
+  initFeedback();
+  $("#writer-pill").addEventListener("click", (e) => (e.preventDefault(), openKeys()));
+  $$("[data-close]").forEach((b) => b.addEventListener("click", closeDrawer));
+  $$("[data-save]").forEach((b) => b.addEventListener("click", () => saveKey(b.dataset.save)));
+  $$(".key-row input").forEach((i) => i.addEventListener("keydown", (e) => e.key === "Enter" && saveKey(i.id.replace("-key", ""))));
+  $("#use-keys").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-v]");
+    if (b) setUseKeys(b.dataset.v === "true");
+  });
+  $("#dl-btn").addEventListener("click", (e) => (e.stopPropagation(), ($("#dl-pop").hidden = !$("#dl-pop").hidden)));
+  $("#dl-pop").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-kind]");
+    if (b) downloadAs(b.dataset.kind, b);
+  });
+  document.addEventListener("click", (e) => !e.target.closest(".dl-menu") && ($("#dl-pop").hidden = true));
+  $("#close-settings").addEventListener("click", closeDrawer);
+  $("#drawer-bg").addEventListener("click", closeDrawer);
+  $("#menu-btn").addEventListener("click", (e) => (e.stopPropagation(), $("#menu-pop").hidden ? openMenu() : closeMenu()));
+  document.addEventListener("click", (e) => !e.target.closest(".menu") && closeMenu());
+  $("#logout").addEventListener("click", logout);
+  $("#pw-save").addEventListener("click", changePassword);
+  $("#del-account").addEventListener("click", deleteAccount);
+  document.addEventListener("keydown", (e) => e.key === "Escape" && (closeDrawer(), closeMenu(), sideOpen(false)));
+  $("#player").addEventListener("timeupdate", markScene);
+
+  directState();
+  await loadGallery();
+  const params = new URLSearchParams(location.search);
+  if (params.get("job")) history.replaceState(null, "", `/app/v/${params.get("job")}`); // old links
+  route();
+  if (params.get("url")) {
+    // Arrived from the landing page with a link already typed in.
+    $("#url").value = params.get("url").slice(0, 500);
+    $("#url").focus();
+    history.replaceState(null, "", "/app");
+  }
+}
+
+// /app is the new-video form; /app/v/<id> is the editor for one video.
+function route() {
+  const m = location.pathname.match(/^\/app\/v\/([\w-]+)/);
+  if (m) openStudio(m[1], false);
+  else showCreate(false);
+}
+function sideOpen(on) {
+  document.body.classList.toggle("side-open", on);
+  $("#side-bg").hidden = !on;
+  $("#lib-toggle").setAttribute("aria-expanded", String(on));
+}
+function showTab(name) {
+  $$(".tabs .tab").forEach((t) => {
+    const on = t.dataset.tab === name;
+    t.classList.toggle("on", on);
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+  });
+  $("#pane-script").hidden = name !== "script";
+  $("#pane-style").hidden = name !== "style";
+}
+const goLabel = () => ($("#go").innerHTML = `${opt.review ? "Write the script" : "Make the video"} <span class="arrow">→</span>`);
+async function deleteVideo(id) {
+  const j = lastJob?.id === id ? lastJob : null;
+  if (!confirm(`Delete ${j?.brand?.name || "this video"}? This can't be undone.`)) return;
+  const r = await api(`/api/jobs/${id}`, { method: "DELETE" });
+  if (!r.ok) return toast((await r.json()).error, true);
+  if (current === id) showCreate();
+  loadGallery();
+}
+
+function directState() {
+  const can = bestWriter() !== "builtin";
+  const on = !!opt.aiDirect && can;
+  document.body.classList.toggle("ai-on", on);
+  $("#direct-hint").innerHTML = !can
+    ? `<a href="#" data-open-keys>Add a free AI key</a> to let Tourcut choose the tone, voice, music and editing for you.`
+    : on
+      ? `Tourcut matches the tone, voice, music and editing to your brand. <a href="#" id="choose-myself">Choose them myself</a>`
+      : "You choose everything below.";
+  $("#choose-myself")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    $('#row-direct .seg [data-v="false"]').click();
+  });
+  summary();
+}
+
+function exportHint() {
+  const h = $("#export-hint");
+  if (!h) return;
+  const notes = [];
+  if (Number(opt.fps) === 60) notes.push("60 fps gives extra-smooth motion.");
+  if (opt.resolution === "2160") notes.push("4K gives the sharpest picture and takes a little longer to make.");
+  else if (opt.resolution === "1440") notes.push("1440p looks crisp on large screens.");
+  if (opt.quality === "max") notes.push("Max quality keeps every detail.");
+  h.textContent = notes.length ? notes.join(" ") : "1080p at 30 fps looks great everywhere.";
+}
+function summary() {
+  if (!config) return;
+  exportHint();
+  const v = voiceName(opt.voice);
+  const fx = config.voiceFx.find((f) => f.id === opt.voiceFx)?.label;
+  if (document.body.classList.contains("ai-on")) return ($("#summary").textContent = `${opt.length} s · ${opt.format} · ${resLabel()} ${opt.fps} fps · AI picks voice, music and look`);
+  $("#summary").textContent = `${opt.length} s · ${opt.format} · ${resLabel()} ${opt.fps} fps · ${v}${opt.voiceFx !== "natural" ? `, ${fx.toLowerCase()}` : ""} · ${opt.style} edit`;
+}
+
+const resLabel = () => (opt.resolution === "2160" ? "4K" : `${opt.resolution}p`);
+
+// ---------- writers ----------
+// A writer that hit today's free limit stays selectable, but Auto moves past it.
+const resting = (id) => !!config.writers[id]?.resting;
+const backAt = (id) => {
+  const t = config.writers[id]?.restingUntil;
+  return t ? new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+};
+function writerReady(id) {
+  const w = config.writers;
+  return id === "auto" || id === "builtin" || !!w[id]?.available;
+}
+function bestWriter() {
+  for (const id of ["gemini", "groq", "ollama", "claude"]) if (config.writers[id]?.available && !resting(id)) return id;
+  return "builtin";
+}
+function renderWriters() {
+  const w = config.writers;
+  const b = bestWriter();
+  const items = [
+    ["auto", "Best available (recommended)"],
+    ["gemini", !w.gemini.available ? "Google Gemini · add your key in AI keys" : resting("gemini") ? "Google Gemini · free limit reached for today" : "Google Gemini · your key"],
+    ["groq", w.groq.available ? "Groq · your key" : "Groq · add your key in AI keys"],
+    // Server-side writers only appear once they're actually set up on this install.
+    ...(w.ollama.available ? [["ollama", "Local AI"]] : []),
+    ...(w.claude.available ? [["claude", "Claude"]] : []),
+    ["builtin", "Basic (no AI)"],
+  ];
+  $("#writer").innerHTML = items.map(([v, l]) => `<option value="${v}" ${writerReady(v) ? "" : "disabled"}>${esc(l)}</option>`).join("");
+  if (!writerReady(opt.writer)) opt.writer = "auto";
+  $("#writer").value = opt.writer;
+  writerHint();
+  if ($("#direct-hint")) directState();
+
+  const pill = $("#writer-pill");
+  pill.href = "#";
+  pill.classList.toggle("ok", b !== "builtin");
+  pill.classList.toggle("warn", b === "builtin");
+  $("#writer-pill-text").textContent = b === "builtin" ? (config.useKeys ? "AI scripts off: add a key" : "AI scripts off") : "AI scripts on";
+  pill.title = b === "builtin" ? "Add a free AI key for better scripts" : "Scripts are written by AI";
+}
+function writerHint() {
+  const b = bestWriter();
+  const h = $("#writer-hint");
+  if (b === "builtin" && (opt.writer === "auto" || opt.writer === "builtin")) {
+    h.innerHTML = `<a href="#" data-open-keys>Add a free AI key</a> for scripts written and directed by AI.`;
+  } else if (resting("gemini") && (opt.writer === "auto" || opt.writer === "gemini")) {
+    h.textContent =
+      opt.writer === "gemini"
+        ? `Gemini is back${backAt("gemini") ? ` around ${backAt("gemini")}` : " soon"}. Choose Best available to keep going now.`
+        : "Turns your site into a clear, compelling story.";
+  } else h.textContent = "Turns your site into a clear, compelling story.";
+}
+
+// ---------- account ----------
+function renderMe() {
+  if (!me) return;
+  const lim = me.dailyLimit;
+  $("#menu-avatar").textContent = me.email[0];
+  $("#menu-email").textContent = me.email;
+  $("#pop-email").textContent = me.email;
+  $("#pop-role").textContent = me.role;
+  $("#pop-role").classList.toggle("admin", isAdmin());
+  $("#admin-link").hidden = !isAdmin();
+  $("#pop-admin").hidden = !isAdmin();
+  $("#acct-email").textContent = me.email;
+  $("#usage").textContent = lim === null ? `${me.videosToday} made today · no limit` : `${me.videosToday} of ${lim} videos today`;
+  $("#usage").classList.toggle("full", lim !== null && me.videosToday >= lim);
+  $("#acct-usage").textContent = lim === null ? "As an admin you have no daily limit." : `You can make ${lim} videos a day. ${Math.max(0, lim - me.videosToday)} left today.`;
+}
+async function refreshMe() {
+  try {
+    me = (await (await api("/api/auth/me")).json()).user;
+    renderMe();
+  } catch {}
+}
+function openMenu() {
+  $("#menu-pop").hidden = false;
+  $("#menu-btn").setAttribute("aria-expanded", "true");
+}
+function closeMenu() {
+  $("#menu-pop").hidden = true;
+  $("#menu-btn").setAttribute("aria-expanded", "false");
+}
+async function logout() {
+  await api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
+  location.href = "/";
+}
+function openDrawer(id = "drawer") {
+  closeDrawer();
+  $("#drawer-bg").hidden = false;
+  $(`#${id}`).classList.add("open");
+  $(`#${id}`).setAttribute("aria-hidden", "false");
+}
+function closeDrawer() {
+  $$(".drawer").forEach((d) => (d.classList.remove("open"), d.setAttribute("aria-hidden", "true")));
+  $("#drawer-bg").hidden = true;
+}
+// Links like "Add your key in AI keys" anywhere on the page.
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("[data-open-keys]");
+  if (a) (e.preventDefault(), openKeys());
+});
+
+// ---------- AI keys (each person's own) ----------
+function openKeys() {
+  renderKeys();
+  openDrawer("keys-drawer");
+}
+function renderKeys() {
+  const k = config.keys || {};
+  $$("#use-keys [data-v]").forEach((b) => b.classList.toggle("on", String(config.useKeys !== false) === b.dataset.v));
+  $("#use-keys-note").textContent = config.useKeys === false ? "Off: your videos use the built-in writer and local voices." : "On: your videos use the keys below.";
+  for (const id of ["gemini", "groq"]) {
+    const box = $(`#prov-${id}`);
+    box.classList.toggle("connected", !!k[id]);
+    $(".tag.ok", box).hidden = !k[id];
+    $(`#${id}-key`).placeholder = k[id] ? `Saved: ${k[id]}` : `Paste your ${id === "gemini" ? "Gemini" : "Groq"} API key`;
+    let rm = $(".rm", box);
+    if (k[id] && !rm) {
+      rm = document.createElement("button");
+      rm.className = "btn rm";
+      rm.textContent = "Remove";
+      rm.onclick = () => saveKey(id, true);
+      $(`[data-save="${id}"]`).after(rm);
+    }
+    if (!k[id]) rm?.remove();
+  }
+}
+let finishedSeen = "";
+async function reloadConfig() {
+  const c = await (await api("/api/config")).json();
+  Object.assign(config, { writers: c.writers, keys: c.keys, useKeys: c.useKeys, geminiVoices: c.geminiVoices });
+  renderWriters();
+  renderKeys();
+  renderVoiceGrid();
+  $("#rr-voice").innerHTML = voiceOptions();
+}
+async function saveKey(id, remove = false) {
+  const input = $(`#${id}-key`);
+  const status = $(`#prov-${id} .status`);
+  const key = remove ? "" : input.value.trim();
+  if (!remove && !key) return input.focus();
+  if (remove && !confirm(`Remove your ${id === "gemini" ? "Gemini" : "Groq"} key?`)) return;
+  status.className = "small status";
+  status.textContent = remove ? "Removing." : "Checking the key with the provider.";
+  const r = await api("/api/settings", { method: "POST", body: JSON.stringify({ [`${id}Key`]: key }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) return say(status, j.error || "Couldn't save the key.", false);
+  input.value = "";
+  say(status, remove ? "Key removed." : `Connected. Your scripts will now be written by AI.`, true);
+  await reloadConfig();
+}
+async function setUseKeys(on) {
+  const r = await api("/api/settings", { method: "POST", body: JSON.stringify({ useKeys: on }) });
+  if (!r.ok) return toast("Couldn't change that setting", true);
+  await reloadConfig();
+  toast(on ? "Using your AI keys" : "AI keys off. Videos use the built-in writer.");
+}
+
+// ---------- downloads ----------
+async function downloadAs(kind, btn) {
+  if (!current || btn.classList.contains("loading")) return;
+  const label = btn.firstChild.textContent;
+  btn.classList.add("loading");
+  btn.firstChild.textContent = "Preparing…";
+  try {
+    const r = await api(`/api/jobs/${current}/export?kind=${kind}&check=1`);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "Couldn't prepare that file");
+    const a = document.createElement("a");
+    a.href = `/api/jobs/${current}/export?kind=${kind}`;
+    a.download = j.filename || "";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    $("#dl-pop").hidden = true;
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.classList.remove("loading");
+    btn.firstChild.textContent = label;
+  }
+}
+function say(el, msg, ok) {
+  el.className = `small status ${ok ? "ok" : "bad"}`;
+  el.textContent = msg;
+}
+async function changePassword() {
+  const st = $("#pw-status");
+  const current = $("#pw-current").value, next = $("#pw-next").value;
+  if (!current || !next) return say(st, "Fill in both passwords.", false);
+  const r = await api("/api/auth/password", { method: "POST", body: JSON.stringify({ current, next }) });
+  const j = await r.json();
+  if (!r.ok) return say(st, j.error || "Couldn't change the password.", false);
+  $("#pw-current").value = $("#pw-next").value = "";
+  say(st, "Password changed. Other devices were signed out.", true);
+}
+async function deleteAccount() {
+  const st = $("#del-status");
+  const password = $("#del-pw").value;
+  if (!password) return say(st, "Type your password to confirm.", false);
+  if (!confirm("Delete your account and all your videos? This can't be undone.")) return;
+  const r = await api("/api/auth/delete-account", { method: "POST", body: JSON.stringify({ password }) });
+  const j = await r.json();
+  if (!r.ok) return say(st, j.error || "Couldn't delete the account.", false);
+  location.href = "/";
+}
+
+// ---------- voices ----------
+function voiceName(id) {
+  const v = config.voices.find((x) => x.id === id);
+  if (v) return v.name;
+  const m = /^mix:([^:]+):([^:]+):(\d+)$/.exec(id || "");
+  if (m) return `${baseName(m[1])} × ${baseName(m[2])}`;
+  return "Voice";
+}
+const baseName = (k) => config.voiceBases.find((b) => b.id === k)?.name || k;
+function voiceOptions() {
+  const groups = {};
+  for (const v of config.voices) (groups[v.group || "Voices"] ||= []).push(v);
+  let html = Object.entries(groups)
+    .map(([g, vs]) => `<optgroup label="${esc(g)}">${vs.map((v) => `<option value="${esc(v.id)}">${esc(v.name)} — ${esc(v.desc || "")}</option>`).join("")}</optgroup>`)
+    .join("");
+  if (opt.voice.startsWith("mix:")) html = `<optgroup label="Your voice"><option value="${esc(opt.voice)}">${esc(voiceName(opt.voice))}</option></optgroup>` + html;
+  return html;
+}
+const GROUP_LABEL = { "Tourcut Originals": "Originals", Kokoro: "Neural", "macOS voices": "Mac" };
+let voiceTab = "";
+function buildVoiceUI() {
+  const groups = [...new Set(config.voices.map((v) => v.group || "Voices"))];
+  // Start on a group the person can actually use (Gemini voices need their own key).
+  voiceTab = groups.find((g) => config.geminiVoices || !config.voices.some((v) => (v.group || "Voices") === g && v.id.startsWith("gemini:"))) || groups[0] || "mix";
+  $("#voice-filter").innerHTML =
+    groups.map((g) => `<button type="button" data-v="${esc(g)}">${esc(GROUP_LABEL[g] || g)}</button>`).join("") + `<button type="button" data-v="mix">Blend your own</button>`;
+  const cur = config.voices.find((v) => v.id === opt.voice);
+  voiceTab = opt.voice.startsWith("mix:") ? "mix" : cur?.group || voiceTab;
+  $("#voice-filter").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    voiceTab = b.dataset.v;
+    renderVoiceGrid();
+  });
+  $("#voice-grid").addEventListener("click", (e) => {
+    const card = e.target.closest(".voice");
+    if (!card) return;
+    if (card.classList.contains("locked")) return toast("Add your Gemini key in AI keys to use this voice", true);
+    if (e.target.closest(".play")) return playPreview(card.dataset.id, e.target.closest(".play"));
+    opt.voice = card.dataset.id;
+    saveOpt();
+    renderVoiceGrid();
+  });
+
+  // fx + sliders
+  $("#fx-chips").innerHTML = config.voiceFx.map((f) => `<button type="button" data-v="${f.id}">${esc(f.label)}</button>`).join("");
+  const syncFx = () => $$("#fx-chips button").forEach((c) => c.classList.toggle("on", c.dataset.v === opt.voiceFx));
+  $("#fx-chips").addEventListener("click", (e) => {
+    const c = e.target.closest("button");
+    if (!c) return;
+    opt.voiceFx = c.dataset.v;
+    syncFx();
+    saveOpt();
+  });
+  syncFx();
+  const pitch = $("#pitch");
+  const speed = $("#speed");
+  pitch.value = opt.pitch;
+  speed.value = opt.speed;
+  const showVals = () => {
+    $("#pitch-val").textContent = (opt.pitch > 0 ? "+" : "") + opt.pitch;
+    $("#speed-val").textContent = `${Number(opt.speed).toFixed(2)}×`;
+  };
+  pitch.addEventListener("input", () => ((opt.pitch = Number(pitch.value)), showVals(), saveOpt()));
+  speed.addEventListener("input", () => ((opt.speed = Number(speed.value)), showVals(), saveOpt()));
+  showVals();
+  $("#preview-current").addEventListener("click", (e) => playPreview(opt.voice, e.currentTarget));
+
+  // mixer
+  const bases = config.voiceBases.map((b) => `<option value="${b.id}">${esc(b.name)} — ${esc(b.desc)}</option>`).join("");
+  $("#mix-a").innerHTML = bases;
+  $("#mix-b").innerHTML = bases;
+  const m = /^mix:([^:]+):([^:]+):(\d+)$/.exec(opt.voice);
+  $("#mix-a").value = m?.[1] || "af_heart";
+  $("#mix-b").value = m?.[2] || "am_michael";
+  $("#mix-pct").value = m?.[3] || 50;
+  const mixId = () => `mix:${$("#mix-a").value}:${$("#mix-b").value}:${$("#mix-pct").value}`;
+  const mixLabel = () => ($("#mix-label").textContent = `${$("#mix-pct").value}% ${baseName($("#mix-a").value)} / ${100 - $("#mix-pct").value}% ${baseName($("#mix-b").value)}`);
+  ["#mix-a", "#mix-b", "#mix-pct"].forEach((s) => $(s).addEventListener("input", mixLabel));
+  mixLabel();
+  $("#mix-play").addEventListener("click", (e) => playPreview(mixId(), e.currentTarget));
+  $("#mix-use").addEventListener("click", () => {
+    if ($("#mix-a").value === $("#mix-b").value) return toast("Pick two different voices to blend", true);
+    opt.voice = mixId();
+    saveOpt();
+    $("#rr-voice").innerHTML = voiceOptions();
+    renderVoiceGrid();
+    toast(`Using your custom voice: ${voiceName(opt.voice)}`);
+  });
+  renderVoiceGrid();
+}
+function renderVoiceGrid() {
+  $$("#voice-filter button").forEach((b) => b.classList.toggle("on", b.dataset.v === voiceTab));
+  const isMix = voiceTab === "mix";
+  $("#mixer").hidden = !isMix;
+  $("#voice-grid").hidden = isMix;
+  $("#current-voice-name").textContent = voiceName(opt.voice);
+  if (isMix) return;
+  const list = config.voices.filter((v) => (v.group || "Voices") === voiceTab);
+  const locked = (v) => v.id.startsWith("gemini:") && !config.geminiVoices;
+  const note = list.some(locked)
+    ? `<p class="hint voice-lock">These voices need your own Gemini key${config.useKeys === false ? " (your AI keys are off)" : ""}. <a href="#" data-open-keys>Open AI keys</a></p>`
+    : "";
+  $("#voice-grid").innerHTML = note + list
+    .map((v) => {
+      if (locked(v)) return `<div class="voice locked" data-id="${esc(v.id)}" aria-disabled="true"><span class="vi"><b>${esc(v.name)}</b><small>${esc(v.desc || "")}</small></span></div>`;
+      return `<div class="voice ${v.id === opt.voice ? "on" : ""}" data-id="${esc(v.id)}" role="button" tabindex="0">
+        <span class="vi"><b>${esc(v.name)}</b><small>${esc(v.desc || "")}</small></span>
+        <button type="button" class="play" title="Listen">${PLAY}</button>
+      </div>`;
+    })
+    .join("");
+}
+const PLAY = `<svg viewBox="0 0 20 20" width="11" height="11"><path d="M6 4.5l9 5.5-9 5.5z" fill="currentColor"/></svg>`;
+const STOP = `<svg viewBox="0 0 20 20" width="10" height="10"><rect x="5" y="5" width="10" height="10" rx="1.5" fill="currentColor"/></svg>`;
+function hash(s) {
+  let h = 0;
+  for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h;
+}
+let playingBtn = null;
+async function playPreview(voice, btn) {
+  const audio = $("#preview-audio");
+  const wasSame = playingBtn === btn && !audio.paused;
+  audio.pause();
+  if (playingBtn) resetBtn(playingBtn);
+  if (wasSame) return (playingBtn = null);
+  playingBtn = btn;
+  btn.classList.add("loading");
+  if (btn.classList.contains("play")) btn.innerHTML = STOP;
+  audio.src = `/api/voice-preview?voice=${encodeURIComponent(voice)}&fx=${encodeURIComponent(opt.voiceFx)}&pitch=${opt.pitch}`;
+  audio.playbackRate = Number(opt.speed) || 1;
+  audio.onplaying = () => (btn.classList.remove("loading"), btn.classList.add("playing"));
+  audio.onended = audio.onerror = () => {
+    if (audio.error) toast("Couldn't load that voice preview", true);
+    resetBtn(btn);
+  };
+  try {
+    await audio.play();
+  } catch {
+    resetBtn(btn);
+  }
+}
+function resetBtn(b) {
+  b.classList.remove("loading", "playing");
+  if (b.classList.contains("play")) b.innerHTML = PLAY;
+}
+
+// ---------- create ----------
+async function create(e) {
+  e.preventDefault();
+  const err = $("#form-error");
+  err.hidden = true;
+  const btn = $("#go");
+  btn.disabled = true;
+  btn.textContent = "Starting…";
+  try {
+    const options = { ...opt, review: !!opt.review, aiDirect: document.body.classList.contains("ai-on"), captions: opt.captionStyle !== "off", captionStyle: opt.captionStyle === "off" ? "pill" : opt.captionStyle };
+    const r = await api("/api/jobs", { method: "POST", body: JSON.stringify({ url: $("#url").value, options }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || (r.status === 429 ? "You've reached today's video limit." : "Something went wrong"));
+    askToNotify();
+    openStudio(j.id);
+    loadGallery();
+    refreshMe();
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.hidden = false;
+  } finally {
+    btn.disabled = false;
+    goLabel();
+  }
+}
+
+// Start the same video again (same link and settings).
+async function retryJob(job) {
+  const b = $("#retry");
+  b.disabled = true;
+  b.textContent = "Starting…";
+  try {
+    const r = await api("/api/jobs", { method: "POST", body: JSON.stringify({ url: job.url, options: job.options }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "Couldn't start it again");
+    openStudio(j.id);
+    loadGallery();
+    refreshMe();
+  } catch (e) {
+    toast(e.message, true);
+    b.disabled = false;
+    b.textContent = "Try again";
+  }
+}
+
+// ---------- studio ----------
+function openStudio(id, push = true) {
+  sideOpen(false);
+  if (current === id && !$("#studio").hidden) return;
+  current = id;
+  renderedKey = "";
+  lastJob = null;
+  if (push && location.pathname !== `/app/v/${id}`) history.pushState(null, "", `/app/v/${id}`);
+  $("#create").hidden = true;
+  $("#studio").hidden = false;
+  showTab("script");
+  markActive();
+  window.scrollTo({ top: 0 });
+  $("#shots").innerHTML = "";
+  $("#player").hidden = true;
+  $("#player").removeAttribute("src");
+  $("#timeline").hidden = true;
+  $("#st-icon").hidden = true;
+  $("#scenes").innerHTML = `<p class="empty-script">The script appears here as soon as it's written.</p>`;
+  $("#script-meta").textContent = "";
+  if (es) es.close();
+  es = new EventSource(`/api/jobs/${id}/events`);
+  es.onmessage = (m) => update(JSON.parse(m.data));
+  es.onerror = () => {
+    // The video no longer exists (deleted, or a link to someone else's).
+    if (es?.readyState === EventSource.CLOSED && !lastJob) (toast("That video isn't available", true), showCreate());
+  };
+}
+function showCreate(push = true) {
+  sideOpen(false);
+  if (es) es.close();
+  es = null;
+  current = null;
+  lastJob = null;
+  $("#player").pause();
+  $("#studio").hidden = true;
+  $("#create").hidden = false;
+  document.title = baseTitle;
+  if (push && location.pathname !== "/app") history.pushState(null, "", "/app");
+  markActive();
+}
+const markActive = () => {
+  $$("#gallery .item").forEach((c) => c.toggleAttribute("aria-current", c.dataset.id === current));
+  $("#new-video").toggleAttribute("aria-current", !current);
+};
+
+function update(job) {
+  if (job.id !== current) return;
+  const prev = lastJob;
+  lastJob = job;
+  if (job.eta != null) etaMark = { id: job.id, eta: job.eta, at: Date.now() };
+  let domain = job.url;
+  try {
+    domain = new URL(job.url).hostname.replace(/^www\./, "");
+  } catch {}
+  $("#st-domain").textContent = domain;
+  $("#st-title").textContent = job.brand?.name || job.title || domain;
+  const icon = job.brand?.logo ? `/output/${job.id}/${job.brand.logo}` : job.brand?.icon;
+  if (icon && $("#st-icon").dataset.src !== icon) {
+    $("#st-icon").dataset.src = icon;
+    $("#st-icon").src = icon;
+    $("#st-icon").onload = () => ($("#st-icon").hidden = false);
+    $("#st-icon").onerror = () => ($("#st-icon").hidden = true);
+  }
+  const wb = $("#st-writer");
+  wb.hidden = !job.storyboard?.writer;
+  // Just the provider ("Gemini"), never model names.
+  if (job.storyboard?.writer) wb.textContent = job.storyboard.writer === "builtin" ? "Basic script" : "Script written by AI";
+
+  const dirBox = $("#st-direction");
+  const pr = job.direction || job.storyboard?.production;
+  const st = job.storyboard?.structure;
+  dirBox.hidden = !pr && !st;
+  if (pr || st) {
+    const o = job.options || {};
+    const mood = config.moods.find((m) => m.id === o.music)?.label || o.music;
+    const fx = config.voiceFx.find((f) => f.id === o.voiceFx)?.label;
+    dirBox.innerHTML =
+      (st ? `<b>Story</b><span>${esc(STRUCT_LABEL[st] || st)}</span>` : "") +
+      (pr ? `<b>AI picked</b><span>${esc([voiceName(o.voice), fx, mood && `${mood} music`, o.style && `${o.style} edit`, config.tones.find((t) => t.id === o.tone)?.label].filter(Boolean).join(" · "))}</span>` : "") +
+      (pr?.why ? `<b>Why</b><span class="why">${esc(pr.why)}</span>` : "");
+  }
+
+  const fmt = job.options?.format || "16:9";
+  $("#player-wrap").classList.toggle("r916", fmt === "9:16");
+  $("#player-wrap").classList.toggle("r11", fmt === "1:1");
+
+  // steps
+  const si = STAGES.indexOf(job.stage);
+  $$("#steps li").forEach((li, i) => {
+    li.classList.toggle("done", job.status === "done" || si > i || (job.status === "review" && i <= 1));
+    li.classList.toggle("active", job.status === "running" && si === i);
+  });
+
+  const busy = job.status === "running" || job.status === "queued";
+  const review = job.status === "review";
+  const working = $("#working");
+  const player = $("#player");
+  $("#review-note").hidden = !review;
+  if (busy || review || job.status === "failed" || !job.video) {
+    working.hidden = false;
+    working.classList.toggle("failed", job.status === "failed");
+    working.classList.toggle("review", review);
+    const p = Math.round((job.progress || 0) * 100);
+    $("#bar").style.width = `${p}%`;
+    if (review) {
+      $("#pct").textContent = "";
+      $("#log").innerHTML = `<div class="fail-title">Your script is ready</div><p>Read it through and change anything you like. The video is made from it when you're happy.</p><div class="fail-actions"><button type="button" class="btn tally" id="approve-big">Make the video <span class="arrow">→</span></button></div>`;
+      $("#approve-big").onclick = rerender;
+    } else if (job.status === "failed") {
+      $("#pct").textContent = "";
+      $("#log").innerHTML = `<div class="fail-title">Couldn't finish this one</div><p>${esc(job.error || "Something went wrong while making this video.")}</p><div class="fail-actions"><button type="button" class="btn tally" id="retry">Try again</button><button type="button" class="btn ghost-light" id="retry-edit">Change settings</button></div>`;
+      $("#retry").onclick = () => retryJob(job);
+      $("#retry-edit").onclick = () => { showCreate(); $("#url").value = job.url; $("#url").focus(); };
+    } else {
+      $("#pct").textContent = job.status === "queued" ? "Queued" : `${p}%`;
+      $("#log").textContent = job.status === "queued" ? `Queued behind ${job.queuePos > 1 ? job.queuePos - 1 + " other video(s)" : "the current video"}` : job.logs?.at(-1)?.m || "Working…";
+    }
+    $("#eta").textContent = busy && job.eta != null ? fmtEta(job.eta) : "";
+    $("#bg-note").hidden = !busy;
+    document.title = busy ? `${job.status === "queued" ? "Queued" : `${Math.round((job.progress || 0) * 100)}%`} · ${job.brand?.name || "Making your video"} · Tourcut` : baseTitle;
+    const have = new Set($$("#shots img").map((i) => i.dataset.f));
+    for (const f of (job.shots || []).filter((f) => !/shot|logo/.test(f)).slice(0, 4)) {
+      if (have.has(f)) continue;
+      const img = document.createElement("img");
+      img.dataset.f = f;
+      img.src = `/output/${job.id}/${f}`;
+      $("#shots").appendChild(img);
+    }
+    if (busy) {
+      player.hidden = true;
+      player.pause();
+    }
+  }
+  // A finished run may have found a key at its daily limit: refresh the writer badge.
+  if ((job.status === "done" || job.status === "failed") && finishedSeen !== job.id + job.status) {
+    if (finishedSeen) reloadConfig().catch(() => {});
+    finishedSeen = job.id + job.status;
+  }
+  $("#share").hidden = !(job.status === "done" && job.video);
+  renderShare(job.share);
+  if (job.status === "done" && job.video) {
+    working.hidden = true;
+    const src = `/output/${job.id}/${job.video}`;
+    if (!player.src.endsWith(src)) {
+      player.poster = `/output/${job.id}/thumb.jpg?v=${job.version}`;
+      player.src = src;
+      if (prev && prev.status !== "done") player.play().catch(() => {});
+    }
+    player.hidden = false;
+    $("#download").hidden = false;
+  } else {
+    $("#download").hidden = true;
+    $("#dl-pop").hidden = true;
+  }
+
+  // script + timeline
+  if (job.storyboard) {
+    const key = JSON.stringify(job.storyboard.scenes.map((s) => [s.id, s.voiceover, s.headline, s.start, s.dur]));
+    if (key !== renderedKey && !$$(".scene-card.dirty").length) {
+      renderedKey = key;
+      renderScenes(job.storyboard);
+    }
+    const words = job.storyboard.scenes.reduce((a, s) => a + (s.voiceover || "").split(/\s+/).filter(Boolean).length, 0);
+    $("#script-meta").textContent = `${job.storyboard.scenes.length} scenes · ${job.duration && job.status === "done" ? fmtTime(job.duration) : `${words} words`}`;
+  }
+  $("#rerender-box").hidden = !(job.status === "done" || review || (job.status === "failed" && job.storyboard));
+  $("#rerender-box").classList.toggle("approve", review);
+  $("#style-note").textContent = review ? "Changes here are used when you make the video." : "Changes here are used when you make a new version.";
+  $("#rerender").disabled = busy;
+  if (!prev || prev.status !== job.status) updateRerenderLabel();
+  if (job.options && (!prev || prev.status !== job.status)) {
+    $("#rr-voice").innerHTML = voiceOptions();
+    if (job.options.voice.startsWith("mix:") && !$(`#rr-voice option[value="${job.options.voice}"]`)) $("#rr-voice").insertAdjacentHTML("afterbegin", `<option value="${esc(job.options.voice)}">${esc(voiceName(job.options.voice))}</option>`);
+    $("#rr-voice").value = job.options.voice;
+    $("#rr-fx").value = job.options.voiceFx || "natural";
+    $("#rr-format").value = job.options.format;
+    $("#rr-style").value = job.options.style || "dynamic";
+    $("#rr-music").value = job.options.music || "auto";
+    $("#rr-tone").value = job.options.tone || "confident";
+    $("#rr-fps").value = String(job.options.fps || 30);
+    $("#rr-resolution").value = String(job.options.resolution || "1080");
+    $("#rr-quality").value = job.options.quality || "high";
+  }
+  if (prev && prev.status !== job.status) loadGallery();
+}
+
+function renderScenes(sb) {
+  $("#scenes").innerHTML = sb.scenes
+    .map(
+      (s, i) => `
+    <div class="scene-card" data-id="${esc(s.id)}" data-type="${esc(s.type)}" data-start="${s.start ?? ""}">
+      <div class="scene-top">
+        <span class="scene-num">${String(i + 1).padStart(2, "0")}</span>
+        <span class="scene-type">${esc(TYPE_LABEL[s.type] || s.type)}</span>
+        <span class="scene-time" title="Jump here">${s.start != null ? fmtTime(s.start) : ""}</span>
+        <span class="scene-acts">
+          <button type="button" class="icon-btn" data-act="edit" title="Edit this scene" aria-label="Edit scene ${i + 1}" aria-pressed="false">${ICON.edit}</button>
+          <button type="button" class="icon-btn danger" data-act="delete" title="Remove this scene" aria-label="Remove scene ${i + 1}">${ICON.trash}</button>
+        </span>
+      </div>
+      <input class="f-headline" value="${esc(s.headline)}" placeholder="On-screen headline (optional)" readonly>
+      <textarea class="f-vo" rows="2" placeholder="Narration" readonly>${esc(s.voiceover)}</textarea>
+      <div class="scene-removed">Scene ${i + 1} will be left out of the next render. <button type="button" class="linkish" data-act="undo">Undo</button></div>
+    </div>`,
+    )
+    .join("");
+  updateRerenderLabel();
+  $$("#scenes .scene-card").forEach((card) => {
+    card.addEventListener("input", () => {
+      card.classList.add("dirty");
+      card.dataset.edited = "1";
+      updateRerenderLabel();
+    });
+    card.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-act]");
+      if (!b) return;
+      if (b.dataset.act === "edit") setEditing(card, !card.classList.contains("editing"));
+      if (b.dataset.act === "delete") {
+        if ($$("#scenes .scene-card:not(.removed)").length <= 1) return toast("A video needs at least one scene", true);
+        setEditing(card, false);
+        card.classList.add("removed", "dirty");
+        updateRerenderLabel();
+      }
+      if (b.dataset.act === "undo") {
+        card.classList.remove("removed");
+        if (!card.dataset.edited) card.classList.remove("dirty");
+        updateRerenderLabel();
+      }
+    });
+    // Double-click the text to start editing; Escape finishes.
+    card.addEventListener("dblclick", (e) => e.target.matches(".f-vo, .f-headline") && !card.classList.contains("removed") && setEditing(card, true, e.target));
+    card.addEventListener("keydown", (e) => e.key === "Escape" && card.classList.contains("editing") && setEditing(card, false));
+    const ta = $(".f-vo", card);
+    const fit = () => ((ta.style.height = "auto"), (ta.style.height = ta.scrollHeight + "px"));
+    ta.addEventListener("input", fit);
+    requestAnimationFrame(fit);
+    $(".scene-time", card).addEventListener("click", () => seek(Number(card.dataset.start)));
+  });
+  // Timeline: one block per scene, sized by its length (or by its words before the video exists).
+  const timed = sb.scenes.every((s) => s.dur);
+  const size = (s) => (timed ? s.dur : Math.max(3, (s.voiceover || "").split(/\s+/).filter(Boolean).length / 2.6));
+  const tl = $("#timeline");
+  tl.hidden = !sb.scenes.length;
+  tl.innerHTML = sb.scenes
+    .map((s, i) => `<button type="button" data-i="${i}" data-start="${timed ? s.start : ""}" style="flex:${size(s)}" title="${esc(s.voiceover || s.headline || "")}"><b>${i + 1}</b> ${esc(TYPE_LABEL[s.type] || s.type)}</button>`)
+    .join("");
+  $$("#timeline button").forEach((d) => d.addEventListener("click", () => focusScene(Number(d.dataset.i))));
+}
+// Clicking a block in the timeline jumps the video there and shows that scene's script.
+function focusScene(i) {
+  const card = $$("#scenes .scene-card")[i];
+  const t = Number(card?.dataset.start);
+  if (card?.dataset.start !== "" && !$("#player").hidden) seek(t);
+  showTab("script");
+  if (!card) return;
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  $$("#scenes .scene-card").forEach((c) => c.classList.toggle("picked", c === card));
+  $$("#timeline button").forEach((b, k) => b.classList.toggle("picked", k === i));
+}
+const ICON = {
+  edit: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M11.2 2.2a1.6 1.6 0 0 1 2.3 2.3L5.6 12.4 2.5 13.5l1.1-3.1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 3.4l2.6 2.6" stroke="currentColor" stroke-width="1.4"/></svg>',
+  done: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  trash: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2.5 4.2h11M6.3 4.2V2.6h3.4v1.6M4 4.2l.7 9.2h6.6l.7-9.2M6.7 6.8v4.4M9.3 6.8v4.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+function setEditing(card, on, focusEl) {
+  card.classList.toggle("editing", on);
+  $$(".f-vo, .f-headline", card).forEach((f) => (f.readOnly = !on));
+  const b = $('[data-act="edit"]', card);
+  b.innerHTML = on ? ICON.done : ICON.edit;
+  b.title = on ? "Done editing" : "Edit this scene";
+  b.setAttribute("aria-pressed", String(on));
+  if (on) {
+    const f = focusEl || $(".f-vo", card);
+    f.focus();
+    f.setSelectionRange?.(f.value.length, f.value.length);
+  }
+}
+function updateRerenderLabel() {
+  const removed = $$("#scenes .scene-card.removed").length;
+  const edited = $$("#scenes .scene-card[data-edited]:not(.removed)").length;
+  const parts = [edited && `${edited} edited`, removed && `${removed} removed`].filter(Boolean);
+  const review = lastJob?.status === "review";
+  const b = $("#rerender");
+  b.classList.toggle("tally", review);
+  b.classList.toggle("ink", !review);
+  b.innerHTML = review ? `Make the video${parts.length ? ` (${parts.join(", ")})` : ""} <span class="arrow">→</span>` : parts.length ? `Make a new version (${parts.join(", ")})` : "Make a new version";
+}
+function seek(t) {
+  const p = $("#player");
+  if (p.hidden || !isFinite(t)) return;
+  p.currentTime = t + 0.05;
+  p.play().catch(() => {});
+}
+function markScene() {
+  const t = $("#player").currentTime;
+  const cards = $$("#scenes .scene-card");
+  const blocks = $$("#timeline button");
+  let idx = -1;
+  cards.forEach((c, i) => {
+    if (Number(c.dataset.start) <= t) idx = i;
+  });
+  cards.forEach((c, i) => c.classList.toggle("now", i === idx));
+  blocks.forEach((b, i) => b.classList.toggle("now", i === idx));
+}
+const fmtTime = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+// Rough, friendly time left. The server sends an estimate with each update;
+// between updates the panel counts it down locally.
+const baseTitle = document.title;
+function fmtEta(s) {
+  if (s == null) return "";
+  if (s < 40) return "Almost done";
+  if (s < 90) return "About 1 min left";
+  return `About ${Math.round(s / 60)} min left`;
+}
+let etaMark = null; // { id, eta, at }
+setInterval(() => {
+  if (!lastJob || !(lastJob.status === "running" || lastJob.status === "queued") || lastJob.eta == null) return;
+  if (!etaMark || etaMark.id !== lastJob.id) return;
+  $("#eta").textContent = fmtEta(Math.max(0, etaMark.eta - (Date.now() - etaMark.at) / 1000));
+}, 5000);
+
+// Let people know when a video finishes while they're elsewhere.
+function askToNotify() {
+  if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {});
+}
+function notifyReady(j) {
+  const name = j.brand?.name || j.title || "Your video";
+  const msg = { done: [`${name} is ready`, "Your video has finished. Click to watch it."], review: [`The script for ${name} is ready`, "Read it, make any changes, then make the video."], failed: [`${name} couldn't be finished`, "Open Tourcut to see what happened."] }[j.status];
+  if (!msg) return;
+  if (j.id !== current || document.hidden) {
+    if ("Notification" in window && Notification.permission === "granted") {
+      const n = new Notification(msg[0], { body: msg[1], tag: j.id });
+      n.onclick = () => (window.focus(), openStudio(j.id), n.close());
+    }
+    if (j.id !== current) toast(msg[0], j.status === "failed");
+  }
+}
+
+async function rerender() {
+  if (!current) return;
+  const scenes = $$("#scenes .scene-card:not(.removed)").map((c) => ({ id: c.dataset.id, type: c.dataset.type, headline: $(".f-headline", c).value, voiceover: $(".f-vo", c).value }));
+  const first = lastJob?.status === "review";
+  $("#rerender").disabled = true;
+  if ($("#approve-big")) $("#approve-big").disabled = true;
+  const r = await api(`/api/jobs/${current}/render`, {
+    method: "POST",
+    body: JSON.stringify({ scenes, options: { voice: $("#rr-voice").value, voiceFx: $("#rr-fx").value, format: $("#rr-format").value, style: $("#rr-style").value, music: $("#rr-music").value, tone: $("#rr-tone").value, fps: Number($("#rr-fps").value), resolution: $("#rr-resolution").value, quality: $("#rr-quality").value } }),
+  });
+  const j = await r.json();
+  if (!r.ok) {
+    toast(j.error, true);
+    $("#rerender").disabled = false;
+    if ($("#approve-big")) $("#approve-big").disabled = false;
+    return;
+  }
+  $$(".scene-card.dirty").forEach((c) => c.classList.remove("dirty"));
+  renderedKey = "";
+  $("#player").pause();
+  if (first) askToNotify();
+  toast(first ? "Making your video" : "Making a new version with your changes");
+}
+
+// ---------- library ----------
+let galleryTimer = null;
+// How much of this person's space their videos use.
+const fmtGB = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
+async function loadStorage() {
+  const st = await (await api("/api/me/storage")).json().catch(() => null);
+  if (!st || !st.limit) return ($("#lib-storage").hidden = true);
+  const pct = Math.min(100, (st.used / st.limit) * 100);
+  $("#lib-storage").hidden = false;
+  $("#lib-storage").classList.toggle("full", pct >= 90);
+  $("#lib-storage-text").textContent = `${fmtGB(st.used)} of ${fmtGB(st.limit)} used`;
+  $("#lib-storage-bar").style.width = `${pct}%`;
+}
+// ---------- share ----------
+function renderShare(share) {
+  $("#share-on").checked = !!share;
+  $("#share-links").hidden = !share;
+  $("#share-btn").classList.toggle("on", !!share);
+  if (!share) return;
+  const fmt = lastJob?.options?.format || "16:9";
+  const ratio = { "9:16": "177.78%", "1:1": "100%" }[fmt] || "56.25%";
+  $("#share-url").value = `${location.origin}/v/${share.token}`;
+  $("#share-embed").value = `<div style="position:relative;padding-top:${ratio}"><iframe src="${location.origin}/embed/${share.token}" style="position:absolute;inset:0;width:100%;height:100%;border:0" allow="fullscreen" title="${esc(lastJob?.brand?.name || "Video")}"></iframe></div>`;
+}
+function initShare() {
+  $("#share-btn").addEventListener("click", (e) => (e.stopPropagation(), ($("#share-pop").hidden = !$("#share-pop").hidden)));
+  $("#share-pop").addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", () => ($("#share-pop").hidden = true));
+  $("#share-on").addEventListener("change", async (e) => {
+    const on = e.target.checked;
+    const r = await api(`/api/jobs/${current}/share`, { method: "POST", body: JSON.stringify({ on }) });
+    const j = await r.json();
+    if (!r.ok) {
+      e.target.checked = !on;
+      return toast(j.error, true);
+    }
+    if (lastJob) lastJob.share = j.share;
+    renderShare(j.share);
+    toast(on ? "Link ready to share" : "Sharing is off. The old link no longer works.");
+  });
+  $$("#share-pop [data-copy]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const f = $(`#${b.dataset.copy}`);
+      try {
+        await navigator.clipboard.writeText(f.value);
+      } catch {
+        f.select();
+        document.execCommand("copy");
+      }
+      b.textContent = "Copied";
+      setTimeout(() => (b.textContent = "Copy"), 1500);
+    }),
+  );
+}
+let seenStatus = null; // id -> status from the last refresh
+async function loadGallery() {
+  const list = await (await api("/api/jobs")).json();
+  if (seenStatus) for (const j of list) if (/running|queued/.test(seenStatus.get(j.id) || "") && /done|failed|review/.test(j.status)) notifyReady(j);
+  seenStatus = new Map(list.map((j) => [j.id, j.status]));
+  loadStorage().catch(() => {});
+  $("#empty").hidden = list.length > 0;
+  $("#lib-count").textContent = list.length ? String(list.length) : "";
+  $("#gallery").innerHTML = list
+    .map((j) => {
+      let host = j.url;
+      try {
+        host = new URL(j.url).hostname.replace(/^www\./, "");
+      } catch {}
+      const name = j.brand?.name || j.title || host;
+      const thumb = j.video ? `/output/${j.id}/thumb.jpg?v=${j.version}` : j.shots?.[0] ? `/output/${j.id}/${j.shots[0]}` : "";
+      const left = j.eta != null && j.eta >= 40 ? ` · ~${Math.max(1, Math.round(j.eta / 60))} min` : "";
+      const state =
+        j.status === "running" ? [`Making ${Math.round((j.progress || 0) * 100)}%${left}`, "busy"]
+        : j.status === "queued" ? [`Up next${left}`, "busy"]
+        : j.status === "review" ? ["Script ready to check", "review"]
+        : j.status === "failed" ? ["Couldn't finish", "failed"]
+        : [`${j.duration ? fmtTime(j.duration) : ""} · ${j.options?.format || ""} · ${new Date(j.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`.replace(/^ · /, ""), ""];
+      return `<a class="item ${state[1]}" href="/app/v/${j.id}" data-id="${j.id}">
+        <span class="it-thumb" style="${thumb ? `background-image:url('${thumb}')` : ""}"></span>
+        <span class="it-text"><b>${esc(name)}</b><small>${esc(state[0])}</small></span>
+      </a>`;
+    })
+    .join("");
+  $$("#gallery .item").forEach((c) =>
+    c.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return; // let people open it in a new tab
+      e.preventDefault();
+      openStudio(c.dataset.id);
+    }),
+  );
+  markActive();
+  clearTimeout(galleryTimer);
+  if (list.some((j) => j.status === "running" || j.status === "queued")) galleryTimer = setTimeout(loadGallery, 4000);
+}
+
+let toastTimer = null;
+function toast(msg, bad = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = `toast ${bad ? "bad" : ""}`;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 3200);
+}
+
+init();
+
+// ---------- feedback ----------
+const fb = { shots: [], withVideo: false };
+function openFeedback(withVideo) {
+  fb.withVideo = !!(withVideo && current);
+  fb.hasFrame = fb.withVideo && !!lastJob?.video;
+  const t = $("#player").currentTime || 0;
+  $("#fb-at").textContent = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+  $("#fb-frame-row").hidden = !fb.hasFrame;
+  $("#fb-status").textContent = "";
+  $("#fb-status").classList.remove("bad");
+  if (fb.withVideo) $("#player").pause();
+  openDrawer("feedback-drawer");
+  setTimeout(() => $("#fb-message").focus(), 250);
+}
+function initFeedback() {
+  $("#fb-kind").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-v]");
+    if (b) $$("#fb-kind [data-v]").forEach((x) => x.classList.toggle("on", x === b));
+  });
+  $("#fb-file").addEventListener("change", (e) => (addShots([...e.target.files]), (e.target.value = "")));
+  $("#feedback-drawer").addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (files.length) (e.preventDefault(), addShots(files));
+  });
+  $("#fb-shots").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-rm]");
+    if (b) (fb.shots.splice(Number(b.dataset.rm), 1), drawShots());
+  });
+  $("#fb-form").addEventListener("submit", sendFeedback);
+}
+// Big screenshots are shrunk in the browser so they upload quickly.
+function shrink(file) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1920 / img.width);
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k);
+      c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL("image/jpeg", 0.88));
+    };
+    img.onerror = () => resolve(null);
+    img.src = URL.createObjectURL(file);
+  });
+}
+async function addShots(files) {
+  for (const f of files) {
+    if (fb.shots.length >= 3) return toast("You can add up to 3 screenshots", true);
+    if (!/^image\/(png|jpeg|webp)$/.test(f.type)) { toast("That isn't a picture we can use", true); continue; }
+    const url = await shrink(f);
+    if (url) fb.shots.push(url);
+    drawShots();
+  }
+}
+function drawShots() {
+  $("#fb-shots").innerHTML = fb.shots.map((s, i) => `<span class="fb-shot"><img src="${s}" alt="Screenshot ${i + 1}"><button type="button" data-rm="${i}" aria-label="Remove screenshot ${i + 1}">×</button></span>`).join("");
+  $("#fb-add").hidden = fb.shots.length >= 3;
+}
+async function sendFeedback(e) {
+  e.preventDefault();
+  const message = $("#fb-message").value.trim();
+  const status = $("#fb-status");
+  if (message.length < 3) return (status.textContent = "Tell us a little more first.", status.classList.add("bad"));
+  const btn = $("#fb-send");
+  btn.disabled = true;
+  status.classList.remove("bad");
+  status.textContent = "Sending…";
+  try {
+    await api("/api/feedback", {
+      method: "POST",
+      body: JSON.stringify({
+        kind: $("#fb-kind .on")?.dataset.v || "other",
+        message,
+        shots: fb.shots,
+        page: location.pathname,
+        jobId: fb.withVideo ? current : undefined,
+        attachFrame: fb.hasFrame && $("#fb-frame").checked,
+        at: $("#player").currentTime || 0,
+      }),
+    });
+    $("#fb-message").value = "";
+    fb.shots = [];
+    drawShots();
+    closeDrawer();
+    toast("Thanks! We read every message.");
+  } catch (err) {
+    status.textContent = err.message || "We couldn't send that. Please try again.";
+    status.classList.add("bad");
+  } finally {
+    btn.disabled = false;
+  }
+}

@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>compositor</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+  body {
+    font-family: "SF Pro Display", -apple-system, "Helvetica Neue", Inter, "Segoe UI", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+  #frame { position: absolute; left: 0; top: 0; overflow: hidden; }
+  .layer { position: absolute; inset: 0; }
+  .blob { position: absolute; border-radius: 50%; will-change: transform; }
+  .scene { position: absolute; inset: 0; display: none; will-change: opacity, transform; transform-origin: 50% 50%; }
+  .cam { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+
+  .win { position: absolute; overflow: hidden; transform-origin: 50% 60%; }
+  .win .bar { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; }
+  .win .dots { display: flex; }
+  .win .dots i { display: block; border-radius: 50%; }
+  .win .url { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; justify-content: center; white-space: nowrap; }
+  .win .vp { position: absolute; left: 0; right: 0; bottom: 0; overflow: hidden; }
+  .win .vp img, .card img { position: absolute; left: 0; top: 0; will-change: transform; display: block; max-width: none; }
+
+  .phone { position: absolute; background: #0b0b0c; }
+  .phone .screen { position: absolute; overflow: hidden; }
+  .phone .screen img { position: absolute; left: 0; top: 0; width: 100%; will-change: transform; }
+  .phone .island { position: absolute; left: 50%; transform: translateX(-50%); background: #000; border-radius: 999px; z-index: 2; }
+
+  .deck { position: absolute; transform-style: preserve-3d; }
+  .card { position: absolute; overflow: hidden; transform-style: preserve-3d; will-change: transform, opacity; }
+
+  .txt { position: absolute; }
+  .word { display: inline-block; will-change: transform, opacity; }
+  .mark { background-repeat: no-repeat; background-position: 0 88%; }
+  .kicker { text-transform: uppercase; letter-spacing: .14em; font-weight: 600; }
+  .bullet { display: flex; align-items: center; will-change: transform, opacity; }
+  .bullet .tick { flex: none; border-radius: 50%; display: grid; place-items: center; }
+
+  .cursor { position: absolute; left: 0; top: 0; transform-origin: 0 0; z-index: 50; will-change: transform; }
+  .ripple { position: absolute; border-radius: 50%; z-index: 49; }
+  .spot { position: absolute; z-index: 40; }
+
+  #captions { position: absolute; left: 0; right: 0; display: flex; justify-content: center; z-index: 100; }
+  #captions .cap { text-align: center; }
+  #captions .w { display: inline-block; white-space: pre; }
+  #leak { position: absolute; inset: -20%; z-index: 150; mix-blend-mode: screen; opacity: 0; will-change: opacity, transform; }
+  #grain { position: absolute; inset: -64px; z-index: 200; mix-blend-mode: overlay; }
+  #vignette { position: absolute; inset: 0; z-index: 199; }
+  #fade { position: absolute; inset: 0; z-index: 300; opacity: 0; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs id="defs"></defs></svg>
+<div id="frame"></div>
+<script>
+"use strict";
+// ---------- math ----------
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const range = (t, a, b) => clamp((t - a) / (b - a));
+const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+const easeOutQuint = (t) => 1 - Math.pow(1 - t, 5);
+const easeInOutSine = (t) => -(Math.cos(Math.PI * t) - 1) / 2;
+const easeInOutQuart = (t) => (t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2);
+const easeInCubic = (t) => t * t * t;
+const bell = (t) => Math.sin(Math.PI * clamp(t)); // 0→1→0
+const noise = (seed, t) => Math.sin(t * 0.9 + seed) * 0.5 + Math.sin(t * 2.3 + seed * 1.7) * 0.3 + Math.sin(t * 5.1 + seed * 0.3) * 0.2;
+function hexToRgb(h) { h = (h || "#000").replace("#", ""); if (h.length === 3) h = h.split("").map(c => c + c).join(""); const n = parseInt(h, 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+const rgba = (hex, a) => { const [r, g, b] = hexToRgb(hex); return `rgba(${r},${g},${b},${a})`; };
+const lum = (hex) => { const [r, g, b] = hexToRgb(hex).map(v => v / 255); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (a, b) => { const x = lum(a) + 0.05, y = lum(b) + 0.05; return Math.max(x, y) / Math.min(x, y); };
+const mix = (a, b, t) => { const A = hexToRgb(a), B = hexToRgb(b); return "#" + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, "0")).join(""); };
+const easeOutBack = (t) => { const c1 = 1.5, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+const el = (tag, cls, parent, style) => { const e = document.createElement(tag); if (cls) e.className = cls; if (style) Object.assign(e.style, style); if (parent) parent.appendChild(e); return e; };
+const px = (v) => `${v}px`;
+const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+let D, W, H, u, LAND, VERT, DYN, theme, frame, scenes = [], capEl, capBox, grainEl, fadeEl, leakEl, blobs = [];
+let capKey = "";
+const T = 0.6; // transition length
+
+// Directional blur filters (real motion blur, not a uniform blur).
+let filterCount = 0;
+function makeBlur() {
+  const id = "mb" + filterCount++;
+  const f = document.createElementNS("http://www.w3.org/2000/svg", "filter");
+  f.setAttribute("id", id); f.setAttribute("x", "-20%"); f.setAttribute("y", "-20%"); f.setAttribute("width", "140%"); f.setAttribute("height", "140%");
+  f.setAttribute("color-interpolation-filters", "sRGB");
+  const g = document.createElementNS("http://www.w3.org/2000/svg", "feGaussianBlur");
+  g.setAttribute("stdDeviation", "0 0");
+  f.appendChild(g);
+  document.getElementById("defs").appendChild(f);
+  let last = "";
+  return (node, bx, by) => {
+    bx = Math.round(bx * 2) / 2; by = Math.round(by * 2) / 2;
+    if (bx < 0.5 && by < 0.5) { if (last !== "none") { node.style.filter = "none"; last = "none"; } return; }
+    const v = `${bx} ${by}`;
+    if (v !== last) { g.setAttribute("stdDeviation", v); node.style.filter = `url(#${id})`; last = v; }
+  };
+}
+
+window.__init = async function (data) {
+  D = data; W = data.width; H = data.height;
+  u = Math.min(W, H) / 1080;
+  LAND = W / H > 1.2; VERT = W / H < 0.8;
+  DYN = (data.style || "dynamic") === "dynamic";
+  frame = document.getElementById("frame");
+  Object.assign(frame.style, { width: px(W), height: px(H) });
+
+  // Theme from the site's own colors.
+  const bg = data.brand.colors?.background || "#0b0b0d";
+  const dark = lum(bg) < 0.5;
+  const fg = data.brand.colors?.text || (dark ? "#f5f5f7" : "#111114");
+  const rawAccent = data.brand.colors?.accent || null;
+  let accent = rawAccent || (dark ? "#9aa4ff" : "#4a5cff");
+  for (let k = 0; k < 6 && contrast(accent, bg) < 3; k++) accent = mix(accent, fg, 0.3);
+  theme = {
+    dark, bg, fg, accent,
+    muted: rgba(fg, dark ? 0.62 : 0.6),
+    winBar: dark ? "#1b1c1f" : "#ececee",
+    winBorder: dark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.10)",
+    urlBg: dark ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.055)",
+    shadow: dark ? "0 40px 120px rgba(0,0,0,0.65), 0 10px 30px rgba(0,0,0,0.5)" : "0 40px 120px rgba(20,20,40,0.22), 0 8px 24px rgba(20,20,40,0.12)",
+    ctaBg: rawAccent && contrast(rawAccent, bg) >= 2.6 ? rawAccent : fg,
+  };
+  theme.ctaFg = lum(theme.ctaBg) > 0.55 ? "#0b0b0d" : "#ffffff";
+  frame.style.background = bg;
+
+  // Background glows.
+  const bgl = el("div", "layer", frame);
+  for (const b of [
+    { c: accent, a: dark ? 0.22 : 0.16, s: 1.1, x: 0.15, y: 0.1 },
+    { c: accent, a: dark ? 0.14 : 0.10, s: 0.9, x: 0.85, y: 0.85 },
+    { c: fg, a: dark ? 0.05 : 0.04, s: 1.3, x: 0.6, y: 0.2 },
+  ]) {
+    const size = Math.max(W, H) * b.s;
+    const e = el("div", "blob", bgl, { width: px(size), height: px(size), background: `radial-gradient(circle at center, ${rgba(b.c, b.a)} 0%, ${rgba(b.c, 0)} 62%)` });
+    blobs.push({ e, ...b, size });
+  }
+
+  // Images.
+  const load = (src) => new Promise((res) => { const i = new Image(); i.onload = () => i.decode().then(() => res(i), () => res(i)); i.onerror = () => res(null); i.src = data.base + src; });
+  const imgs = {};
+  for (const p of data.pages) imgs[p.id] = await load(p.image);
+  if (data.mobile) imgs.mobile = await load(data.mobile.image);
+  if (data.brand.logo) imgs.logo = await load(data.brand.logo);
+  const heroImg = imgs[data.pages[0].id];
+  let ghost = null;
+  if (heroImg) {
+    const c = document.createElement("canvas"); c.width = 40; c.height = 25;
+    c.getContext("2d").drawImage(heroImg, 0, 0, heroImg.naturalWidth, heroImg.naturalWidth * 900 / 1440, 0, 0, 40, 25);
+    ghost = c.toDataURL();
+  }
+
+  for (const s of data.scenes) scenes.push(buildScene(s, imgs, ghost));
+
+  // Captions.
+  capEl = el("div", null, frame); capEl.id = "captions";
+  capEl.style.bottom = px(VERT ? H * 0.2 : H * 0.065);
+  capBox = el("div", "cap", capEl);
+  const cs = data.captionStyle || "pill";
+  // Bold: big social captions on a dark backing, so they read on light and busy frames alike.
+  if (cs === "bold") Object.assign(capBox.style, { fontSize: px((VERT ? 60 : 50) * u), fontWeight: 850, letterSpacing: "-0.01em", lineHeight: 1.14, color: "#fff", maxWidth: px(W * (VERT ? 0.86 : 0.7)), padding: `${12 * u}px ${26 * u}px`, borderRadius: px(16 * u), background: "rgba(10,10,12,.74)", textShadow: "none", textTransform: "uppercase" });
+  else Object.assign(capBox.style, { fontSize: px((VERT ? 46 : 38) * u), fontWeight: 600, lineHeight: 1.25, padding: `${10 * u}px ${22 * u}px`, borderRadius: px(14 * u), maxWidth: px(W * (VERT ? 0.86 : 0.66)), background: "rgba(12,12,14,.72)", color: "#fff", letterSpacing: "-0.01em" });
+  capEl.style.display = data.captions ? "flex" : "none";
+
+  // Light leak: warm film flare used on a few transitions.
+  leakEl = el("div", null, frame); leakEl.id = "leak";
+  leakEl.style.background = `radial-gradient(40% 55% at 30% 40%, rgba(255,150,60,.85), rgba(255,150,60,0) 70%), radial-gradient(35% 45% at 60% 60%, rgba(255,60,120,.55), rgba(255,60,120,0) 70%), radial-gradient(30% 40% at 75% 30%, rgba(255,220,140,.6), rgba(255,220,140,0) 70%)`;
+
+  // Grain + vignette.
+  const gc = document.createElement("canvas"); gc.width = gc.height = 192;
+  const gx = gc.getContext("2d"); const id = gx.createImageData(192, 192);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < id.data.length; i += 4) { const v = 128 + (rnd() - 0.5) * 255; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; }
+  gx.putImageData(id, 0, 0);
+  grainEl = el("div", null, frame); grainEl.id = "grain";
+  Object.assign(grainEl.style, { backgroundImage: `url(${gc.toDataURL()})`, opacity: dark ? 0.07 : 0.05 });
+  const vig = el("div", null, frame); vig.id = "vignette";
+  vig.style.background = `radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,${dark ? 0.38 : 0.12}) 100%)`;
+  fadeEl = el("div", null, frame); fadeEl.id = "fade"; fadeEl.style.background = bg;
+
+  await document.fonts.ready;
+  window.__seek(0);
+  return true;
+};
+
+// ---------- components ----------
+function browserLayout(kind) {
+  const bar = 40 * u;
+  let w, vpH, x, y;
+  if (LAND) {
+    if (kind === "split") { w = W * 0.5; vpH = w * 900 / 1440; x = W * 0.455; y = (H - vpH - bar) / 2; }
+    else if (kind === "titled") { w = Math.min(W * 0.8, (H * 0.83 - bar) * 1440 / 900); vpH = w * 900 / 1440; x = (W - w) / 2; y = H - vpH - bar - H * 0.035; }
+    else { w = Math.min(W * 0.9, (H * 0.92 - bar) * 1440 / 900); vpH = w * 900 / 1440; x = (W - w) / 2; y = (H - vpH - bar) / 2; }
+  } else if (VERT) {
+    w = W * 0.9; vpH = kind === "split" ? H * 0.46 : H * 0.56; x = (W - w) / 2; y = kind === "split" ? H * 0.42 : kind === "titled" ? H * 0.28 : H * 0.2;
+  } else {
+    w = W * 0.86; vpH = kind === "split" ? H * 0.5 : w * 0.72; x = (W - w) / 2; y = kind === "split" ? H * 0.42 : kind === "titled" ? H * 0.2 : (H - vpH - bar) / 2;
+  }
+  return { x, y, w, vpH, bar, s: w / 1440 };
+}
+
+function makeBrowser(parent, L, img, domain) {
+  const win = el("div", "win", parent, {
+    left: px(L.x), top: px(L.y), width: px(L.w), height: px(L.vpH + L.bar), borderRadius: px(14 * u),
+    background: theme.winBar, boxShadow: theme.shadow, border: `${Math.max(1, u)}px solid ${theme.winBorder}`,
+  });
+  const bar = el("div", "bar", win, { height: px(L.bar), paddingLeft: px(16 * u) });
+  const dots = el("div", "dots", bar, { gap: px(8 * u) });
+  for (const c of ["#ff5f57", "#febc2e", "#28c840"]) el("i", null, dots, { width: px(12 * u), height: px(12 * u), background: c });
+  const url = el("div", "url", bar, {
+    height: px(26 * u), padding: `0 ${18 * u}px`, borderRadius: px(8 * u), background: theme.urlBg,
+    color: theme.dark ? "rgba(255,255,255,0.72)" : "rgba(0,0,0,0.62)", fontSize: px(13.5 * u), gap: px(6 * u), minWidth: px(L.w * 0.34),
+  });
+  url.innerHTML = `<svg width="${10 * u}" height="${12 * u}" viewBox="0 0 10 12"><path fill="currentColor" d="M5 0a3 3 0 0 0-3 3v2H1.5A1.5 1.5 0 0 0 0 6.5v4A1.5 1.5 0 0 0 1.5 12h7a1.5 1.5 0 0 0 1.5-1.5v-4A1.5 1.5 0 0 0 8.5 5H8V3a3 3 0 0 0-3-3Zm-2 3a2 2 0 1 1 4 0v2H3V3Z"/></svg><span>${domain}</span>`;
+  const vp = el("div", "vp", win, { height: px(L.vpH), background: theme.bg });
+  let im = null;
+  if (img) { im = img.cloneNode(); vp.appendChild(im); im.style.width = px(L.w); }
+  return { win, vp, im, L, blur: makeBlur() };
+}
+
+function makeCursor(parent) {
+  const c = el("div", "cursor", parent);
+  const s = 30 * u;
+  c.innerHTML = `<svg width="${s}" height="${s * 1.3}" viewBox="0 0 20 26" style="filter: drop-shadow(0 ${2 * u}px ${3 * u}px rgba(0,0,0,.35))"><path d="M1.5 1.5v19.2l5-4.6 3.2 7.2 3.3-1.5-3.1-7h6.8z" fill="#111" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+  const r = el("div", "ripple", parent, { border: `${2.5 * u}px solid ${theme.dark ? "rgba(255,255,255,.9)" : "rgba(0,0,0,.6)"}`, opacity: 0 });
+  return { c, r };
+}
+function cursorAt(path, lt) {
+  let p = path[0];
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i];
+    if (lt <= a.t) { p = a; break; }
+    if (lt < b.t) {
+      const k = easeInOutCubic((lt - a.t) / (b.t - a.t));
+      const dx = b.x - a.x, dy = b.y - a.y, bend = 0.12 * (i % 2 ? 1 : -1);
+      const cx = a.x + dx / 2 - dy * bend, cy = a.y + dy / 2 + dx * bend;
+      return { x: (1 - k) * (1 - k) * a.x + 2 * (1 - k) * k * cx + k * k * b.x + noise(1, lt * 2) * 1.2 * u, y: (1 - k) * (1 - k) * a.y + 2 * (1 - k) * k * cy + k * k * b.y + noise(2, lt * 2) * 1.2 * u };
+    }
+    p = b;
+  }
+  return { x: p.x + noise(3, lt) * 2.5 * u, y: p.y + noise(4, lt) * 2.5 * u };
+}
+function updateCursor(cur, path, lt, zoom = 1, clickAt = null, visibleFrom = 0) {
+  const pos = cursorAt(path, lt);
+  const press = clickAt != null ? 1 - 0.14 * Math.sin(Math.PI * range(lt, clickAt - 0.06, clickAt + 0.12)) : 1;
+  cur.c.style.opacity = range(lt, visibleFrom, visibleFrom + 0.25);
+  cur.c.style.transform = `translate(${pos.x}px, ${pos.y}px) scale(${press / Math.sqrt(zoom)})`;
+  if (clickAt != null) {
+    const rp = range(lt, clickAt, clickAt + 0.5);
+    const size = lerp(8, 70, easeOutCubic(rp)) * u / Math.sqrt(zoom);
+    Object.assign(cur.r.style, { width: px(size), height: px(size), left: px(pos.x - size / 2), top: px(pos.y - size / 2), opacity: rp > 0 && rp < 1 ? (1 - rp) * 0.8 : 0 });
+  }
+}
+
+function splitWords(container, text, style) {
+  const words = String(text || "").split(/\s+/).filter(Boolean);
+  return words.map((w, i) => { const s = el("span", "word", container, style); s.textContent = w + (i < words.length - 1 ? " " : ""); return s; });
+}
+function animateWords(words, lt, start, stagger = 0.06, dur = 0.7) {
+  words.forEach((w, i) => {
+    const p = easeOutQuint(range(lt, start + i * stagger, start + i * stagger + dur));
+    w.style.opacity = p;
+    w.style.transform = `translateY(${(1 - p) * 0.45}em)`;
+    w.style.filter = p < 1 ? `blur(${(1 - p) * 8 * u}px)` : "none";
+  });
+}
+// Marker-pen highlight that sweeps under the last words of a headline.
+function addMarker(words) {
+  if (!DYN || words.length < 2) return () => {};
+  const n = words.length >= 4 ? 2 : 1;
+  const ws = words.slice(-n);
+  const color = rgba(theme.accent, theme.dark ? 0.42 : 0.28);
+  ws.forEach((w) => { w.classList.add("mark"); w.style.backgroundImage = `linear-gradient(${color}, ${color})`; w.style.backgroundSize = "0% 0.36em"; });
+  return (lt, start) => ws.forEach((w, i) => { const p = easeInOutCubic(range(lt, start + i * 0.18, start + 0.45 + i * 0.18)); w.style.backgroundSize = `${p * 100}% 0.36em`; });
+}
+
+// Camera helper: zoom toward a point (exponential zoom feels natural).
+function camTo(cam, z, cx, cy) { cam.style.transform = `translate(${W / 2 - cx * z}px, ${H / 2 - cy * z}px) scale(${z})`; }
+
+// ---------- scenes ----------
+function buildScene(s, imgs, ghost) {
+  const root = el("div", "scene", frame);
+  const cam = el("div", "cam", root, { width: px(W), height: px(H) });
+  const sc = { s, root, cam, blur: makeBlur(), upd: () => {} };
+  // Live footage: show the recorded frame for this moment instead of panning a screenshot.
+  const live = s.live ? { ...s.live, last: -1 } : null;
+  const showScroll = (im, y, scale, lt) => {
+    if (!im) return;
+    if (!live) { im.style.transform = `translateY(${-y * scale}px)`; return; }
+    const k = clamp(Math.round(lt * live.fps), 0, live.frames - 1);
+    if (k === live.last) return;
+    live.last = k;
+    // Double-buffered: load the next frame into a hidden copy and only swap once
+    // it's decoded, so a frame is never captured while the image is still empty.
+    if (!im._back) {
+      im._back = im.cloneNode();
+      im._back.removeAttribute("src");
+      im._back.style.visibility = "hidden";
+      im.parentNode.insertBefore(im._back, im.nextSibling);
+      im._front = im;
+    }
+    const front = im._front, back = front === im ? im._back : im;
+    back.style.transform = "none";
+    back.src = `${D.base}${live.dir}/f${String(k).padStart(4, "0")}.jpg`;
+    pending.push(
+      back.decode().then(
+        () => {
+          back.style.visibility = "visible";
+          front.style.visibility = "hidden";
+          im._front = back;
+        },
+        () => {},
+      ),
+    );
+  };
+  const page = D.pages.find((p) => p.id === s.page) || D.pages[0];
+  const img = imgs[page.id];
+  const domain = D.brand.domain;
+  const big = (LAND ? 1 : VERT ? 0.82 : 0.9) * (s.textScale || 1);
+
+  if (s.type === "intro" || s.type === "outro") {
+    if (ghost) el("div", "layer", cam, { backgroundImage: `url(${ghost})`, backgroundSize: "cover", backgroundPosition: "center", opacity: theme.dark ? 0.16 : 0.22, transform: "scale(1.2)" });
+    const wrap = el("div", "txt", cam, { left: 0, right: 0, top: 0, bottom: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", padding: `0 ${W * 0.08}px` });
+    let logo = null;
+    if (imgs.logo) {
+      const lh = (s.type === "intro" ? 64 : 52) * u;
+      const ratio = imgs.logo.naturalWidth / imgs.logo.naturalHeight;
+      logo = imgs.logo.cloneNode(); wrap.appendChild(logo);
+      sc.wideLogo = ratio > 2.6;
+      logo.style.mixBlendMode = theme.dark ? "lighten" : "darken";
+      Object.assign(logo.style, { height: px(sc.wideLogo ? lh * 1.3 : lh * 1.25), width: "auto", maxWidth: px(W * 0.6), marginBottom: px(28 * u) });
+    }
+    const name = el("div", null, wrap, { fontSize: px((s.type === "intro" ? 132 : 104) * u * big), fontWeight: 680, letterSpacing: "-0.04em", lineHeight: 1.02, color: theme.fg });
+    const nameWords = splitWords(name, s.headline || D.brand.name);
+    if (sc.wideLogo && norm(s.headline) === norm(D.brand.name)) name.style.display = "none";
+    const sub = el("div", null, wrap, { fontSize: px((VERT ? 44 : 40) * u), color: theme.muted, marginTop: px(26 * u), maxWidth: px(W * (VERT ? 0.86 : 0.62)), lineHeight: 1.3, fontWeight: 450, letterSpacing: "-0.01em" });
+    const subWords = s.type === "intro" ? splitWords(sub, s.subline) : [];
+    let cta = null, cursor = null, urlEl = null, path = null;
+    if (s.type === "outro") {
+      cta = el("div", null, wrap, { marginTop: px(44 * u), padding: `${22 * u}px ${46 * u}px`, borderRadius: px(999), background: theme.ctaBg, color: theme.ctaFg, fontSize: px(34 * u), fontWeight: 620, letterSpacing: "-0.01em", boxShadow: `0 ${18 * u}px ${50 * u}px ${rgba(theme.ctaBg, 0.35)}` });
+      cta.textContent = s.cta || "Get started";
+      urlEl = el("div", null, wrap, { marginTop: px(30 * u), fontSize: px(32 * u), color: theme.muted, fontWeight: 500, letterSpacing: "0.01em" });
+      urlEl.textContent = domain;
+      cursor = makeCursor(cam);
+    }
+    sc.upd = (lt, d) => {
+      let push = 1 + 0.035 * easeInOutSine(range(lt, 0, d + T));
+      // Dynamic intro: zoom-blur in from slightly too close.
+      if (DYN && s.type === "intro") {
+        const p = easeOutQuint(range(lt, 0, 1.1));
+        push *= lerp(1.22, 1, p);
+        sc.blur(cam, 0, 0);
+        cam.style.filter = p < 1 ? `blur(${(1 - p) * 14 * u}px)` : "none";
+      }
+      cam.style.transform = `translate(${W / 2 * (1 - push)}px, ${H / 2 * (1 - push)}px) scale(${push})`;
+      if (logo) { const p = easeOutQuint(range(lt, 0.15, 1.0)); logo.style.opacity = p; logo.style.transform = `scale(${0.88 + 0.12 * p})`; logo.style.filter = p < 1 ? `blur(${(1 - p) * 10 * u}px)` : "none"; }
+      animateWords(nameWords, lt, logo ? 0.4 : 0.2, 0.07, 0.8);
+      animateWords(subWords, lt, 0.95, 0.035, 0.7);
+      if (cta) {
+        const p = easeOutQuint(range(lt, 0.6, 1.3));
+        const click = d * 0.62;
+        const press = 1 - 0.05 * Math.sin(Math.PI * range(lt, click - 0.05, click + 0.15));
+        const glow = bell(range(lt, click, click + 0.8));
+        cta.style.opacity = p; cta.style.transform = `translateY(${(1 - p) * 30 * u}px) scale(${press})`;
+        cta.style.boxShadow = `0 ${18 * u}px ${50 * u}px ${rgba(theme.ctaBg, 0.35)}, 0 0 0 ${glow * 14 * u}px ${rgba(theme.ctaBg, 0.18 * glow)}`;
+        const p2 = easeOutQuint(range(lt, 0.9, 1.6));
+        urlEl.style.opacity = p2; urlEl.style.transform = `translateY(${(1 - p2) * 20 * u}px)`;
+        if (!path) {
+          const cx = cta.offsetLeft + cta.offsetWidth * 0.62, cy = cta.offsetTop + cta.offsetHeight * 0.62;
+          path = [{ t: 0, x: W * 0.86, y: H * 1.05 }, { t: d * 0.28, x: W * 0.8, y: H * 0.95 }, { t: click - 0.05, x: cx, y: cy }];
+        }
+        updateCursor(cursor, path, lt, 1, click, d * 0.25);
+      }
+    };
+    return sc;
+  }
+
+  // Statement: big kinetic words in the brand's colours, no website on screen.
+  // Stat: one real number from the site counting up, with a short label.
+  // Used for hooks, problems ("the old way") and punchlines, so the picture
+  // never contradicts what's being said.
+  if (s.type === "statement" || s.type === "stat") {
+    const n = Number(String(s.id || "s1").slice(1)) || 1;
+    // Two looks, picked per scene: a solid accent field, or the brand background with an accent mark.
+    const onAccent = contrast(theme.accent, theme.bg) >= 1.6 && n % 2 === 1;
+    const fieldBg = onAccent ? theme.accent : theme.bg;
+    const ink = onAccent ? (lum(theme.accent) > 0.5 ? "#0b0b0d" : "#ffffff") : theme.fg;
+    const hi = onAccent ? ink : theme.accent;
+    el("div", "layer", cam, { background: fieldBg });
+    const glow = el("div", "layer", cam, { background: `radial-gradient(60% 70% at 30% 35%, ${rgba(onAccent ? "#ffffff" : theme.accent, onAccent ? 0.16 : theme.dark ? 0.22 : 0.14)}, transparent 70%)` });
+    const wrap = el("div", "txt", cam, { left: px(W * (VERT ? 0.08 : 0.1)), right: px(W * (VERT ? 0.08 : 0.1)), top: 0, bottom: 0, display: "flex", flexDirection: "column", justifyContent: "center", alignItems: LAND ? "flex-start" : "center", textAlign: LAND ? "left" : "center" });
+    let countEl = null, num = null, words = [], labelWords = [];
+    if (s.type === "stat" && s.stat) {
+      const m = String(s.stat).match(/^(\D*?)(\d[\d,]*(?:\.\d+)?)(.*)$/);
+      // Only a short unit stays with the number ("15 min", "99%"); longer words belong to the label.
+      const post = m && m[3].trim().length <= 5 ? m[3] : "";
+      num = m ? { pre: m[1], val: Number(m[2].replace(/,/g, "")), dec: (m[2].split(".")[1] || "").length, comma: m[2].includes(","), post } : null;
+      countEl = el("div", null, wrap, { fontSize: px((VERT ? 220 : 250) * u * big), fontWeight: 760, letterSpacing: "-0.05em", lineHeight: 0.95, color: hi, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" });
+      // Fit the final number to the frame (it is set at full size, then measured).
+      countEl.textContent = num ? `${num.pre}${m[2]}${num.post}` : s.stat;
+      const room = W * (VERT ? 0.84 : 0.8);
+      if (countEl.scrollWidth > room) countEl.style.fontSize = px(parseFloat(countEl.style.fontSize) * room / countEl.scrollWidth);
+      if (num) countEl.textContent = "";
+      const label = el("div", null, wrap, { fontSize: px((VERT ? 64 : 60) * u * big), fontWeight: 600, letterSpacing: "-0.02em", lineHeight: 1.12, color: ink, marginTop: px(22 * u), maxWidth: px(W * 0.7) });
+      labelWords = splitWords(label, s.headline);
+    } else {
+      const text = s.headline || String(s.voiceover || "").split(/[.!?]/)[0];
+      const len = text.length;
+      const size = (len <= 14 ? 168 : len <= 26 ? 132 : len <= 40 ? 108 : 88) * u * big;
+      const box = el("div", null, wrap, { fontSize: px(size), fontWeight: 720, letterSpacing: "-0.045em", lineHeight: 1.0, color: ink, maxWidth: px(W * (LAND ? 0.78 : 0.86)) });
+      words = splitWords(box, text);
+      // The last word or two carry the accent: colour on the brand background, an underline on the accent field.
+      const k = words.length >= 4 ? 2 : 1;
+      words.slice(-k).forEach((w) => (onAccent ? Object.assign(w.style, { textDecoration: "underline", textDecorationThickness: `${0.07 * size}px`, textUnderlineOffset: `${0.12 * size}px` }) : (w.style.color = hi)));
+    }
+    const fmtNum = (v) => {
+      const t = num.dec ? v.toFixed(num.dec) : String(Math.round(v));
+      return num.comma ? Number(t).toLocaleString("en-US", { minimumFractionDigits: num.dec, maximumFractionDigits: num.dec }) : t;
+    };
+    sc.upd = (lt, d) => {
+      const drift = easeInOutSine(range(lt, 0, d + T));
+      wrap.style.transform = `translateY(${(1 - drift) * 14 * u}px) scale(${1 + 0.025 * drift})`;
+      glow.style.transform = `translate(${drift * W * 0.06}px, ${drift * H * 0.04}px)`;
+      animateWords(words, lt, 0.08, 0.09, 0.6);
+      if (countEl) {
+        const p = easeOutQuint(range(lt, 0.1, Math.min(1.6, d * 0.45)));
+        countEl.style.opacity = range(lt, 0.05, 0.3);
+        countEl.style.transform = `translateY(${(1 - p) * 40 * u}px)`;
+        if (num) countEl.textContent = `${num.pre}${fmtNum(num.val ? num.val * p : 0)}${num.post}`;
+        animateWords(labelWords, lt, 0.5, 0.06, 0.6);
+      }
+    };
+    return sc;
+  }
+
+  if (s.type === "browser" || s.type === "focus") {
+    const titled = s.type === "browser" && !!s.headline;
+    const L = browserLayout(titled ? "titled" : "full");
+    const B = makeBrowser(cam, L, img, domain);
+    B.vp._probe = (lt) => ({ img, x: 0, y: (s.scroll || [0, 0])[1], w: page.width, h: 900, pw: page.width });
+    let titleWords = [], marker = () => {};
+    if (titled) {
+      const title = el("div", "txt", cam, { left: px(L.x), top: px(LAND ? (L.y - 92 * u) : L.y - 130 * u), right: px(W - L.x - L.w), fontSize: px((LAND ? 52 : 58) * u * (s.textScale || 1)), fontWeight: 650, letterSpacing: "-0.03em", color: theme.fg, whiteSpace: LAND ? "nowrap" : "normal", lineHeight: 1.08 });
+      titleWords = splitWords(title, s.headline);
+      marker = addMarker(titleWords);
+    }
+    const cursor = makeCursor(cam);
+    let spot = null, focusFr = null, Z = 1;
+    const [s0, s1] = s.scroll || [0, 0];
+    const toFrame = (x, y, scroll) => ({ x: L.x + x * L.s, y: L.y + L.bar + (y - scroll) * L.s });
+    if (s.type === "focus" && s.focus) {
+      const f = s.focus, a = toFrame(f.x, f.y, s1);
+      focusFr = { x: a.x, y: a.y, w: f.w * L.s, h: f.h * L.s };
+      Z = clamp(Math.min(W * 0.84 / focusFr.w, H * 0.7 / focusFr.h), 1.15, 2.2); // deeper than this outruns the footage's sharpness
+      spot = el("div", "spot", cam, { left: px(focusFr.x), top: px(focusFr.y), width: px(focusFr.w), height: px(focusFr.h), borderRadius: px(10 * u) });
+    }
+    // Punch-in target for tour shots (dynamic style).
+    // A real action on the site (click/type) at s.actionAt: no punch-in, scroll settles first.
+    const act = s.type === "browser" && s.action && s.actionAt ? s.actionAt : null;
+    // Both styles move in on what's being talked about so the site is readable; smooth does it gently.
+    const punch = s.type === "browser" && s.focal && !act ? toFrame(s.focal.x, s.focal.y, s1) : null;
+    const punchZ = DYN ? (LAND ? 1.55 : 1.38) : (LAND ? 1.32 : 1.22);
+    // A real interaction (click / type): once the cursor gets there, the camera moves in
+    // and stays on it, so the page's response (menu, typed text, result) is readable.
+    const actPt = act && s.cursor ? toFrame(s.cursor.x, s.cursor.y, s1) : null;
+    const actZ = DYN ? (LAND ? 1.5 : 1.34) : (LAND ? 1.26 : 1.18);
+    // Lens: the frame's edges fall off while the camera is in close, pulling the eye in.
+    const lens = el("div", null, root, { position: "absolute", inset: 0, zIndex: 45, pointerEvents: "none", opacity: 0 });
+    // Glass sheen that sweeps across the window as it arrives.
+    const sheen = s.type === "browser" ? el("div", null, B.win, { position: "absolute", inset: 0, zIndex: 30, pointerEvents: "none", background: `linear-gradient(105deg, transparent 40%, rgba(255,255,255,${(theme.dark ? 0.12 : 0.32) * (DYN ? 1 : 0.55)}) 50%, transparent 60%)`, backgroundSize: "300% 100%", backgroundRepeat: "no-repeat" }) : null;
+    // Callout: names what's being clicked, next to the cursor.
+    const label = String(s.action?.label || "").trim().slice(0, 28);
+    const pillInk = lum(theme.accent) > 0.5 ? "#0b0b0d" : "#ffffff";
+    const callout = actPt && label ? el("div", null, cam, { position: "absolute", left: px(actPt.x + 26 * u), top: px(actPt.y + 30 * u), zIndex: 51, padding: `${7 * u}px ${13 * u}px`, borderRadius: px(999), background: theme.accent, color: pillInk, fontSize: px(17 * u), fontWeight: 620, whiteSpace: "nowrap", boxShadow: `0 ${6 * u}px ${18 * u}px rgba(0,0,0,.22)`, opacity: 0, transformOrigin: "0 0" }) : null;
+    if (callout) callout.textContent = s.action.kind === "input" ? `Type: ${label}` : label;
+    let path, clickAt = null, cursorFrom = 0.35;
+    const vpBottom = L.y + L.bar + L.vpH;
+    const scrollEnd = (d) => (act ? Math.max(0.8, d * act - 0.45) : punch ? d * 0.56 : Math.max(1.2, d - 0.2));
+    if (s.type === "focus" && focusFr) {
+      const tgt = s.cursor ? toFrame(s.cursor.x, s.cursor.y, s1) : { x: focusFr.x + focusFr.w * 0.3, y: focusFr.y + focusFr.h * 0.42 };
+      path = (d) => [{ t: 0, x: focusFr.x + focusFr.w * 0.95, y: Math.min(vpBottom - 40 * u, focusFr.y + focusFr.h + 140 * u) }, { t: d * 0.62, x: tgt.x, y: tgt.y }];
+      if (s.cursor) clickAt = (d) => d * 0.7;
+      cursorFrom = 0.25;
+    } else if (punch) {
+      path = (d) => [{ t: 0, x: L.x + L.w * 0.7, y: L.y + L.bar + L.vpH * 0.62 }, { t: d * 0.5, x: L.x + L.w * 0.68, y: L.y + L.bar + L.vpH * 0.6 }, { t: d * 0.74, x: punch.x, y: punch.y }];
+      if (s.cursor) clickAt = (d) => d * 0.8;
+    } else if (act && s.cursor) {
+      const tgt = toFrame(s.cursor.x, s.cursor.y, s1);
+      path = (d) => [{ t: 0, x: L.x + L.w * 0.7, y: L.y + L.bar + L.vpH * 0.62 }, { t: Math.max(0.3, d * act - 0.7), x: L.x + L.w * 0.68, y: L.y + L.bar + L.vpH * 0.6 }, { t: Math.max(0.5, d * act - 0.12), x: tgt.x, y: tgt.y }];
+      clickAt = (d) => d * act;
+      cursorFrom = 0.15;
+    } else if (s.cursor) {
+      const tgt = toFrame(s.cursor.x, s.cursor.y, s1);
+      path = (d) => [{ t: 0, x: L.x + L.w * 0.7, y: L.y + L.bar + L.vpH * 0.62 }, { t: d * 0.55, x: L.x + L.w * 0.7, y: L.y + L.bar + L.vpH * 0.6 }, { t: d * 0.82, x: tgt.x, y: tgt.y }];
+      clickAt = (d) => d * 0.86;
+    } else {
+      path = (d) => [{ t: 0, x: L.x + L.w * 0.66, y: L.y + L.bar + L.vpH * 0.58 }, { t: d, x: L.x + L.w * 0.68, y: L.y + L.bar + L.vpH * 0.55 }];
+    }
+    let pathCache = null, dCache = -1;
+    const scrollAt = (lt, d) => s.type === "focus"
+      ? lerp(s0, s1, easeInOutCubic(range(lt, 0, d * 0.35)))
+      : lerp(s0, s1, (DYN ? easeInOutQuart : easeInOutSine)(range(lt, 0.45, scrollEnd(d))));
+    sc.upd = (lt, d) => {
+      if (dCache !== d) { pathCache = path(d); dCache = d; }
+      const ent = easeOutCubic(range(lt, -T * 0.4, 1.0));
+      const y = scrollAt(lt, d);
+      // Motion blur proportional to scroll speed.
+      const v = Math.abs(scrollAt(lt + 1 / 60, d) - y) * L.s * 60; // px/s on screen
+      // The window leans back a little while the page scrolls fast, like a camera following it.
+      const lean = clamp(v / (900 * u), 0, 1) * (DYN ? 3.2 : 1.4) * Math.sign(scrollAt(lt + 1 / 60, d) - y);
+      const tilt = (s.type === "browser" ? (1 - ent) * 14 : 0) + lean;
+      B.win.style.transform = `perspective(${2400 * u}px) rotateX(${tilt}deg) translateY(${(1 - ent) * (s.type === "browser" ? 70 : 0) * u}px)`;
+      if (sheen) { const sp = range(lt, 0.15, DYN ? 1.35 : 1.9); sheen.style.opacity = sp > 0 && sp < 1 ? 1 : 0; sheen.style.backgroundPosition = `${lerp(110, -10, easeInOutCubic(sp))}% 0`; }
+      showScroll(B.im, y, L.s, lt);
+      B.blur(B.vp, 0, DYN ? clamp(v / 260, 0, 9) * u : 0);
+      let z = 1, cx = W / 2, cy = H / 2;
+      if (s.type === "focus" && focusFr) {
+        const p = easeInOutCubic(range(lt, d * 0.28, d * 0.62));
+        z = Math.pow(Z, p) * (1 + 0.012 * range(lt, d * 0.62, d + T));
+        cx = lerp(W / 2, focusFr.x + focusFr.w / 2, p) + noise(5, lt * 0.6) * 3 * u * p;
+        cy = lerp(H / 2, focusFr.y + focusFr.h / 2, p) + noise(6, lt * 0.6) * 3 * u * p;
+        const sp = range(lt, d * 0.5, d * 0.75);
+        spot.style.boxShadow = `0 0 0 4000px rgba(0,0,0,${0.32 * sp}), 0 0 0 ${2 * u}px ${rgba(theme.dark ? "#ffffff" : "#000000", 0.22 * sp)}`;
+      } else if (punch) {
+        const p = easeInOutCubic(range(lt, d * 0.58, d * 0.8));
+        z = Math.pow(punchZ, p) * (1 + 0.02 * easeInOutSine(range(lt, 0, d + T)));
+        cx = lerp(W / 2, punch.x, p * 0.85) + noise(7, lt * 0.4) * 5 * u;
+        cy = lerp(H / 2, punch.y, p * 0.85) + noise(8, lt * 0.4) * 4 * u;
+      } else if (actPt) {
+        const p = easeInOutCubic(range(lt, d * act - 0.35, d * act + 0.55));
+        z = Math.pow(actZ, p) * (1 + 0.02 * easeInOutSine(range(lt, 0, d + T)));
+        cx = lerp(W / 2, actPt.x, p * 0.8) + noise(7, lt * 0.4) * 4 * u;
+        cy = lerp(H / 2, actPt.y, p * 0.8) + noise(8, lt * 0.4) * 3 * u;
+      } else {
+        z = 1 + 0.035 * easeInOutSine(range(lt, 0, d + T));
+        cx = W / 2 + noise(7, lt * 0.4) * 6 * u;
+        cy = H / 2 + noise(8, lt * 0.4) * 4 * u;
+      }
+      camTo(cam, z, cx, cy);
+      // Lens falloff grows with the zoom, centred on what the camera is moving to.
+      const zin = clamp((z - 1.06) / 0.4);
+      if (zin > 0) {
+        // camTo() puts the point being zoomed to at the centre of the frame.
+        lens.style.background = `radial-gradient(70% 75% at 50% 50%, transparent 55%, rgba(0,0,0,${theme.dark ? 0.5 : 0.3}) 100%)`;
+      }
+      lens.style.opacity = DYN ? zin : zin * 0.6;
+      if (callout) {
+        const cp = easeOutBack(range(lt, d * act + 0.05, d * act + 0.45));
+        const out = range(lt, d * act + 1.9, d * act + 2.3);
+        callout.style.opacity = clamp(cp) * (1 - out);
+        callout.style.transform = `scale(${(0.6 + 0.4 * cp) / Math.sqrt(z)}) translateY(${(1 - clamp(cp)) * 8 * u}px)`;
+      }
+      if (titleWords.length) { animateWords(titleWords, lt, 0.15, 0.06, 0.75); marker(lt, 0.9); }
+      updateCursor(cursor, pathCache, lt, z, clickAt ? clickAt(d) : null, cursorFrom);
+    };
+    return sc;
+  }
+
+  if (s.type === "split") {
+    const L = browserLayout("split");
+    const B = makeBrowser(cam, L, img, domain);
+    const tx = LAND ? { left: px(W * 0.065), top: px(H * 0.5), width: px(W * 0.34), transform: "translateY(-50%)" } : { left: px(W * 0.07), top: px(H * (VERT ? 0.1 : 0.06)), width: px(W * 0.86) };
+    const box = el("div", "txt", cam, tx);
+    const idx = D.scenes.filter((x) => x.type !== "intro" && x.type !== "outro").indexOf(s) + 1;
+    const kicker = el("div", "kicker", box, { fontSize: px(20 * u), color: theme.accent, marginBottom: px(20 * u) });
+    kicker.textContent = String(idx).padStart(2, "0");
+    const h = el("div", null, box, { fontSize: px((LAND ? 64 : 62) * u), fontWeight: 660, letterSpacing: "-0.035em", lineHeight: 1.05, color: theme.fg });
+    const hw = splitWords(h, s.headline);
+    const marker = addMarker(hw);
+    const bl = (s.bullets || []).map((b) => {
+      const row = el("div", "bullet", box, { marginTop: px(22 * u), gap: px(16 * u), fontSize: px(30 * u), color: theme.muted, fontWeight: 480, lineHeight: 1.25 });
+      const tick = el("div", "tick", row, { width: px(30 * u), height: px(30 * u), background: rgba(theme.accent, 0.16) });
+      tick.innerHTML = `<svg width="${15 * u}" height="${15 * u}" viewBox="0 0 16 16"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="${theme.accent}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      el("span", null, row).textContent = b;
+      return row;
+    });
+    if (bl.length) h.style.marginBottom = px(14 * u);
+    const [s0, s1] = s.scroll || [0, 0];
+    const scrollAt = (lt, d) => lerp(s0, s1, easeInOutSine(range(lt, 0.6, d)));
+    sc.upd = (lt, d) => {
+      const ent = easeOutQuint(range(lt, -T * 0.3, 1.1));
+      B.win.style.transform = `perspective(${2400 * u}px) rotateY(${DYN ? (1 - ent) * -18 - 4 * easeInOutSine(range(lt, 0, d)) + 2 : 0}deg) translateX(${(1 - ent) * 80 * u}px)`;
+      B.win.style.opacity = ent;
+      const y = scrollAt(lt, d);
+      showScroll(B.im, y, L.s, lt);
+      kicker.style.opacity = easeOutCubic(range(lt, 0.1, 0.6));
+      animateWords(hw, lt, 0.2, 0.06, 0.75);
+      marker(lt, 0.9);
+      bl.forEach((r, i) => { const p = easeOutQuint(range(lt, 0.9 + i * 0.28, 1.6 + i * 0.28)); r.style.opacity = p; r.style.transform = `translateX(${(1 - p) * -24 * u}px)`; });
+      const z = 1 + 0.025 * easeInOutSine(range(lt, 0, d + T));
+      cam.style.transform = `translate(${W / 2 * (1 - z)}px, ${H / 2 * (1 - z)}px) scale(${z})`;
+    };
+    return sc;
+  }
+
+  if (s.type === "montage") {
+    // 3D floating cards cut from the real page (posts, products, topics...).
+    const box = el("div", "txt", cam, LAND ? { left: px(W * 0.07), top: px(H * 0.5), width: px(W * 0.33), transform: "translateY(-50%)" } : { left: px(W * 0.07), top: px(H * (VERT ? 0.09 : 0.06)), width: px(W * 0.86), textAlign: "center" });
+    const h = el("div", null, box, { fontSize: px((LAND ? 66 : 64) * u), fontWeight: 660, letterSpacing: "-0.035em", lineHeight: 1.05, color: theme.fg });
+    const hw = splitWords(h, s.headline);
+    const marker = addMarker(hw);
+    const deckW = LAND ? W * 0.5 : W * 0.86, deckH = LAND ? H * 0.8 : VERT ? H * 0.62 : H * 0.62;
+    const deck = el("div", "deck", cam, { left: px(LAND ? W * 0.43 : W * 0.07), top: px(LAND ? H * 0.1 : VERT ? H * 0.3 : H * 0.3), width: px(deckW), height: px(deckH), perspective: px(2200 * u) });
+    const stage = el("div", "deck", deck, { left: 0, top: 0, width: px(deckW), height: px(deckH) });
+    const items = (s.items || []).slice(0, 4);
+    const n = items.length;
+    const cw = LAND ? deckW * (n >= 3 ? 0.46 : 0.56) : deckW * 0.66;
+    const cards = items.map((it, k) => {
+      // The whole item is always shown: a tall one gets a narrower card, never a cropped one.
+      const ratio = it.h / it.w;
+      const maxH = cw * 1.25;
+      const ch = Math.max(cw * 0.35, Math.min(cw * ratio, maxH));
+      const scale = Math.min(cw / it.w, ch / it.h);
+      const cwk = it.w * scale;
+      const card = el("div", "card", stage, { width: px(cwk), height: px(ch), borderRadius: px(16 * u), background: theme.bg, boxShadow: theme.shadow, border: `${Math.max(1, u)}px solid ${theme.winBorder}` });
+      if (img) { const im = img.cloneNode(); card.appendChild(im); Object.assign(im.style, { width: px(page.width * scale), transform: `translate(${-it.x * scale}px, ${-it.y * scale}px)` }); }
+      // Cascade positions.
+      const col = LAND ? (k % 2) : 0, row = LAND ? Math.floor(k / 2) : k;
+      const x = LAND ? (n >= 3 ? col * deckW * 0.44 + row * deckW * 0.05 : k * deckW * 0.3) : (deckW - cw) / 2 + (k - (n - 1) / 2) * deckW * 0.12;
+      const y = LAND ? (n >= 3 ? row * deckH * 0.46 + col * deckH * 0.08 : k * deckH * 0.2 + deckH * 0.15) : k * deckH * (0.8 / Math.max(1, n)) ;
+      card._probe = () => ({ img, x: it.x, y: it.y, w: it.w, h: it.h, pw: page.width });
+      return { card, x, y, z: (n - k) * 30 * u, k, ch, cw: cwk };
+    });
+    // Keep the whole stack inside the frame: shrink it if the lowest card would hang off.
+    const fit = Math.min(1, deckH / Math.max(...cards.map((c) => c.y + c.ch)), deckW / Math.max(...cards.map((c) => c.x + c.cw))) * (s.deckScale || 1);
+    stage.style.transformOrigin = "50% 0";
+    sc.upd = (lt, d) => {
+      animateWords(hw, lt, 0.15, 0.06, 0.75);
+      marker(lt, 0.95);
+      const rot = DYN ? -14 + 6 * easeInOutSine(range(lt, 0, d + T)) : -8;
+      stage.style.transform = `scale(${fit}) rotateX(${8 - 3 * easeInOutSine(range(lt, 0, d))}deg) rotateY(${LAND ? rot : rot * 0.4}deg)`;
+      cards.forEach((c) => {
+        const p = easeOutQuint(range(lt, 0.25 + c.k * 0.14, 1.15 + c.k * 0.14));
+        const drift = noise(11 + c.k, lt * 0.5) * 10 * u;
+        const parallax = -lt * (6 + c.k * 4) * u;
+        c.card.style.opacity = p;
+        c.card.style.transform = `translate3d(${c.x + (1 - p) * 120 * u}px, ${c.y + (1 - p) * 220 * u + drift + parallax}px, ${c.z - (1 - p) * 300 * u}px) rotateZ(${(1 - p) * (c.k % 2 ? 6 : -6)}deg)`;
+      });
+      const z = 1 + 0.04 * easeInOutSine(range(lt, 0, d + T));
+      cam.style.transform = `translate(${W / 2 * (1 - z)}px, ${H / 2 * (1 - z)}px) scale(${z})`;
+    };
+    return sc;
+  }
+
+  if (s.type === "phone") {
+    const m = D.mobile;
+    const ph = LAND ? H * 0.84 : VERT ? H * 0.62 : H * 0.7;
+    const sw = (ph - 28 * u) * (m.width / m.viewportHeight);
+    const pw = sw + 28 * u;
+    const px_ = LAND ? W * 0.62 - pw / 2 : (W - pw) / 2;
+    const py_ = LAND ? (H - ph) / 2 : VERT ? H * 0.3 : H * 0.26;
+    const phone = el("div", "phone", cam, { left: px(px_), top: px(py_), width: px(pw), height: px(ph), borderRadius: px(64 * u), boxShadow: theme.shadow + `, inset 0 0 0 ${2 * u}px #2a2a2d` });
+    const screen = el("div", "screen", phone, { left: px(14 * u), top: px(14 * u), right: px(14 * u), bottom: px(14 * u), borderRadius: px(50 * u), background: theme.bg });
+    el("div", "island", phone, { top: px(26 * u), width: px(pw * 0.3), height: px(30 * u) });
+    let im = null;
+    if (imgs.mobile) { im = imgs.mobile.cloneNode(); screen.appendChild(im); }
+    const blur = makeBlur();
+    const scale = sw / m.width;
+    const tx = LAND ? { left: px(W * 0.08), top: px(H * 0.5), width: px(W * 0.34), transform: "translateY(-50%)" } : { left: px(W * 0.07), top: px(H * 0.08), width: px(W * 0.86), textAlign: "center" };
+    const box = el("div", "txt", cam, tx);
+    const h = el("div", null, box, { fontSize: px(66 * u), fontWeight: 660, letterSpacing: "-0.035em", lineHeight: 1.05, color: theme.fg });
+    const hw = splitWords(h, s.headline);
+    const marker = addMarker(hw);
+    const sub = el("div", null, box, { fontSize: px(30 * u), color: theme.muted, marginTop: px(18 * u), lineHeight: 1.3 });
+    const subw = splitWords(sub, s.subline);
+    const [s0, s1] = s.scroll || [0, 1200];
+    const scrollAt = (lt, d) => lerp(s0, s1, (DYN ? easeInOutQuart : easeInOutSine)(range(lt, 0.7, d)));
+    sc.upd = (lt, d) => {
+      const ent = easeOutQuint(range(lt, -T * 0.3, 1.2));
+      phone.style.transform = `perspective(${2400 * u}px) translateY(${(1 - ent) * 140 * u}px) rotate(${(1 - ent) * -5 + noise(9, lt * 0.5) * 0.4}deg) rotateY(${DYN ? -10 + 8 * easeInOutSine(range(lt, 0, d)) : 0}deg)`;
+      const y = scrollAt(lt, d);
+      showScroll(im, y, scale, lt);
+      const v = Math.abs(scrollAt(lt + 1 / 60, d) - y) * scale * 60;
+      blur(screen, 0, DYN ? clamp(v / 260, 0, 8) * u : 0);
+      animateWords(hw, lt, 0.25, 0.06, 0.75);
+      marker(lt, 1.0);
+      animateWords(subw, lt, 0.7, 0.03, 0.6);
+      const z = 1 + 0.03 * easeInOutSine(range(lt, 0, d + T));
+      cam.style.transform = `translate(${W / 2 * (1 - z)}px, ${H / 2 * (1 - z)}px) scale(${z})`;
+    };
+    return sc;
+  }
+  return sc;
+}
+
+// ---------- captions ----------
+// Highlight colour: the brand accent, lifted until it pops on the dark caption box.
+let _capHi = null;
+function capHi() {
+  if (_capHi) return _capHi;
+  let c = theme.accent;
+  for (let k = 0; k < 8 && lum(c) < 0.55; k++) c = mix(c, "#ffffff", 0.25);
+  return (_capHi = contrast(c, "#ffffff") < 1.3 ? "#ffd84d" : c);
+}
+function renderCaption(c, vt) {
+  const style = D.captionStyle || "pill";
+  const key = c ? c.text + "|" + c.start : "";
+  if (key !== capKey) {
+    capKey = key;
+    capBox.innerHTML = "";
+    if (c) {
+      const words = c.text.split(/\s+/);
+      const total = words.reduce((a, w) => a + w.length + 1, 0);
+      let acc = 0;
+      c._w = words.map((w, i) => {
+        const span = el("span", "w", capBox); span.textContent = w + (i < words.length - 1 ? " " : "");
+        const t0 = c.start + (c.end - c.start) * (acc / total); acc += w.length + 1;
+        return { span, t0 };
+      });
+    }
+  }
+  capBox.style.display = c ? "inline-block" : "none";
+  if (!c) return;
+  const p = easeOutCubic(range(vt, c.start - 0.05, c.start + 0.12));
+  capBox.style.opacity = p;
+  capBox.style.transform = `translateY(${(1 - p) * 10 * u}px)`;
+  if (style === "karaoke" || style === "bold") {
+    c._w.forEach((w, i) => {
+      const next = c._w[i + 1]?.t0 ?? c.end;
+      const active = vt >= w.t0 && vt < next;
+      const said = vt >= w.t0;
+      if (style === "karaoke") {
+        w.span.style.color = active ? capHi() : said ? "#fff" : "rgba(255,255,255,.55)";
+      } else {
+        // The whole phrase is readable at once; the spoken word lifts in the brand's highlight.
+        const pop = bell(range(vt, w.t0, w.t0 + 0.22));
+        w.span.style.opacity = 1;
+        w.span.style.transform = `scale(${1 + 0.06 * pop})`;
+        w.span.style.color = active ? capHi() : said ? "#fff" : "rgba(255,255,255,.78)";
+      }
+    });
+  }
+}
+
+// ---------- timeline ----------
+let pending = [];
+// Automatic check of one scene, used before a video is made (nobody watches every video).
+// Seeks to a moment where its text has finished arriving and reports:
+//  - text that runs outside the frame
+//  - picture areas (cards, the website in the browser) that would be blank
+window.__inspect = function (i) {
+  const sc = scenes[i];
+  if (!sc) return [];
+  const { start, dur } = sc.s;
+  const issues = [];
+  const m = 4 * u;
+  const outside = (r) => r.left < -m || r.right > W + m || r.top < -m || r.bottom > H + m;
+  // Checked at several moments, since things move during a shot.
+  const times = [Math.min(1.8, dur * 0.4), dur * 0.7, Math.max(0, dur - 0.15)];
+  let textBad = null, cardsBad = false;
+  for (const t of times) {
+    window.__seek(start + t);
+    // Text: every element with its own words, outside page imagery (browser window, cards).
+    const texts = [...sc.root.querySelectorAll("div, span")].filter((e) => !e.closest(".win, .card, .cursor") && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
+    // (only once it's been introduced; later the camera may push past a title on purpose)
+    for (const e of t === times[0] ? texts : []) {
+      if (textBad) break;
+      const r = e.getBoundingClientRect();
+      if (!r.width || Number(getComputedStyle(e).opacity) < 0.5) continue;
+      const cut = e.scrollWidth > e.clientWidth + 2 && getComputedStyle(e).whiteSpace === "nowrap";
+      if (cut || outside(r)) textBad = e.textContent.trim().slice(0, 40);
+    }
+    // Cards (showcase pictures) must stay fully in the frame.
+    for (const c of sc.root.querySelectorAll(".card")) {
+      if (Number(c.style.opacity || 1) < 0.5) continue;
+      if (outside(c.getBoundingClientRect())) cardsBad = true;
+    }
+  }
+  if (textBad) issues.push({ kind: "text-outside", text: textBad });
+  if (cardsBad) issues.push({ kind: "cards-outside" });
+  window.__seek(start + Math.min(1.8, dur * 0.4));
+  // Pictures: sample the source pixels; a nearly uniform area is blank.
+  const cv = document.createElement("canvas");
+  cv.width = 48; cv.height = 30;
+  const cx = cv.getContext("2d", { willReadFrequently: true });
+  const blank = (pr) => {
+    if (!pr || !pr.img || !pr.img.naturalWidth) return true;
+    const k = pr.img.naturalWidth / pr.pw;
+    const sh = Math.min(pr.h * k, pr.img.naturalHeight - pr.y * k);
+    if (pr.x < 0 || pr.y < 0 || sh <= 4) return true;
+    cx.clearRect(0, 0, 48, 30);
+    cx.drawImage(pr.img, pr.x * k, pr.y * k, pr.w * k, sh, 0, 0, 48, 30);
+    const d = cx.getImageData(0, 0, 48, 30).data;
+    let sum = 0, sq = 0, n = 0;
+    for (let j = 0; j < d.length; j += 4) { const l = 0.2126 * d[j] + 0.7152 * d[j + 1] + 0.0722 * d[j + 2]; sum += l; sq += l * l; n++; }
+    const mean = sum / n;
+    return Math.sqrt(Math.max(0, sq / n - mean * mean)) < 5;
+  };
+  const cards = [...sc.root.querySelectorAll(".card")].filter((c) => c._probe);
+  const empty = cards.map((c, k) => (blank(c._probe()) ? k : -1)).filter((k) => k >= 0);
+  if (empty.length) issues.push({ kind: "blank-cards", cards: empty, total: cards.length });
+  const vp = sc.root.querySelector(".vp");
+  if (vp && vp._probe && blank(vp._probe())) issues.push({ kind: "blank-view" });
+  return issues;
+};
+
+window.__seek = function (t) {
+  blobs.forEach((b, i) => {
+    b.e.style.transform = `translate(${b.x * W - b.size / 2 + Math.sin(t * 0.13 + i * 2) * W * 0.05}px, ${b.y * H - b.size / 2 + Math.cos(t * 0.11 + i) * H * 0.05}px)`;
+  });
+
+  let cap = null, capVt = 0, leak = 0, leakPos = 0;
+  scenes.forEach((sc, i) => {
+    const { start, dur } = sc.s;
+    const next = scenes[i + 1];
+    const end = start + dur;
+    const lt = t - start;
+    const visible = t >= start && (t < end + (next ? T : 0.0001) || !next);
+    if (!visible) { sc.root.style.display = "none"; return; }
+    sc.root.style.display = "block";
+    sc.root.style.zIndex = 10 + i;
+    let opacity = 1, tf = "", bx = 0;
+    // Entrance.
+    if (i > 0 && lt < T) {
+      const p = range(lt, 0, T);
+      switch (sc.s.transition) {
+        case "zoom": { const e = easeOutCubic(p); opacity = easeOutCubic(range(p, 0, 0.6)); tf = `scale(${lerp(0.86, 1, e)})`; break; }
+        case "whip": { const e = easeInOutCubic(p); opacity = range(p, 0, 0.35); tf = `translateX(${(1 - e) * W * 0.35}px)`; bx = bell(p) * 40 * u; break; }
+        case "cut": break;
+        case "fade": opacity = easeInOutSine(p); break;
+        default: { const e = easeInOutSine(p); opacity = e; tf = `translateY(${(1 - e) * 26 * u}px) scale(${1.015 - 0.015 * e})`; }
+      }
+    }
+    // Exit (while the next scene comes in on top).
+    if (next && t >= end) {
+      const p = range(t, end, end + T);
+      switch (next.s.transition) {
+        case "zoom": { const e = easeInCubic(p); opacity *= 1 - range(p, 0.2, 1); tf = `scale(${lerp(1, 1.35, e)})`; sc.root.style.filter = `blur(${e * 10 * u}px)`; break; }
+        case "whip": { const e = easeInOutCubic(p); tf = `translateX(${-e * W * 0.35}px)`; bx = bell(p) * 40 * u; break; }
+      }
+    } else if (sc.root.style.filter && sc.root.style.filter.startsWith("blur")) sc.root.style.filter = "none";
+    sc.root.style.opacity = opacity;
+    sc.root.style.transform = tf || "none";
+    if (!(next && t >= end && next.s.transition === "zoom")) sc.blur(sc.root, bx, 0);
+    sc.upd(lt, dur);
+    // Light leak around flagged cuts.
+    if (sc.s.leak) { const lp = range(t, start - 0.25, start + 1.1); if (lp > 0 && lp < 1) { leak = Math.max(leak, bell(lp)); leakPos = lp; } }
+    if (t < end && D.captions && sc.s.captions) {
+      const vt = lt - (sc.s.voiceStart || 0);
+      const c = sc.s.captions.find((c) => vt >= c.start - 0.05 && vt < c.end + 0.15);
+      if (c) { cap = c; capVt = vt; }
+    }
+  });
+  if (D.captions) renderCaption(cap, capVt);
+  leakEl.style.opacity = leak * (theme.dark ? 0.55 : 0.35);
+  leakEl.style.transform = `translateX(${lerp(-25, 25, leakPos)}%) rotate(${lerp(-8, 8, leakPos)}deg)`;
+  const f = Math.floor(t * 24);
+  grainEl.style.transform = `translate(${((f * 37) % 64) - 32}px, ${((f * 61) % 64) - 32}px)`;
+  fadeEl.style.opacity = easeInOutSine(range(t, D.duration - 0.8, D.duration - 0.05));
+  // Wait for any live frames that changed this tick to be decoded before the screenshot.
+  // Then wait two animation frames so the swap is painted before the capture.
+  const p = pending;
+  pending = [];
+  return p.length ? Promise.all(p).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))) : undefined;
+};
+</script>
+</body>
+</html>

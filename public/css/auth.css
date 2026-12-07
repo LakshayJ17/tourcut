@@ -1,0 +1,31 @@
+/* Login and sign-up */
+body.auth { min-height: 100vh; display: flex; flex-direction: column; }
+.auth-main { flex: 1; display: grid; grid-template-columns: minmax(0, 440px) minmax(0, 520px); justify-content: center; align-items: center; gap: 80px; padding: 56px 40px 80px; }
+.auth-card { background: var(--card); border: 1px solid var(--ink); box-shadow: 6px 6px 0 var(--ink); padding: 32px 34px 28px; }
+.auth-card h1 { font-size: 40px; line-height: 1.05; margin: 10px 0 26px; overflow-wrap: anywhere; }
+.auth-card h1 .host { font-size: 0.8em; }
+.auth-card .btn.wide { margin-top: 6px; }
+.auth-card .error { margin: -4px 0 14px; }
+.switch { margin: 18px 0 0; }
+.switch a { color: var(--ink); }
+
+.auth-side { display: flex; flex-direction: column; gap: 12px; }
+.auth-side p { margin: 0; }
+/* a clapperboard slate, drawn in CSS */
+.slate { background: var(--ink); color: var(--paper); border: 1px solid var(--ink); box-shadow: 6px 6px 0 var(--tally); }
+.slate .clap { height: 42px; border: 2px solid var(--ink); background: repeating-linear-gradient(120deg, var(--paper) 0 26px, var(--ink) 26px 52px); border-bottom: 3px solid var(--paper); transform-origin: 0 100%; transform: rotate(-7deg) translateY(-6px); }
+.slate dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; }
+.slate dl > div { padding: 14px 18px; border-top: 1px solid #3a352d; border-right: 1px solid #3a352d; }
+.slate dl > div:nth-child(even):not(.wide), .slate dl > div.wide { border-right: 0; }
+.slate dl > div.wide { grid-column: 1 / -1; }
+.slate dt { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: #8a8478; }
+.slate dd { margin: 4px 0 0; font-family: var(--serif); font-size: 28px; line-height: 1.1; }
+.slate dd.mono { font-family: var(--mono); font-size: 18px; color: var(--tally); }
+.ticks { list-style: none; margin: 4px 0 0; padding: 0; border-top: 1px solid var(--ink); }
+.ticks li { font-family: var(--serif); font-size: 24px; padding: 14px 0; border-bottom: 1px solid var(--rule); display: flex; gap: 14px; align-items: baseline; }
+.ticks li::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--tally); transform: translateY(-3px); }
+
+@media (max-width: 960px) {
+  .auth-main { grid-template-columns: 1fr; gap: 40px; padding: 32px 20px 56px; }
+  .auth-side { display: none; }
+}

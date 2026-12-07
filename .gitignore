@@ -1,0 +1,14 @@
+node_modules/
+output/
+.env
+.DS_Store
+data/
+# accounts, keys, feedback, settings (private: never commit)
+.env.*
+!.env.example
+# unused older landing demo
+public/landing/old/
+# music tracks added locally
+music/*
+!music/README.txt
+*.log

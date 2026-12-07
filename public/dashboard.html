@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard · Tourcut</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%2316130f'/><circle cx='16' cy='16' r='6' fill='%23e8461e'/></svg>">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/dashboard.css">
+</head>
+<body>
+  <header class="top sticky">
+    <a class="wordmark" href="/app">Tourcut<small>Dashboard</small></a>
+    <nav>
+      <a href="/app">Studio</a>
+      <a href="/dashboard" class="on">Dashboard</a>
+      <a href="/admin" id="admin-link" hidden>Admin</a>
+      <span class="muted small hide-sm" id="who"></span>
+      <button type="button" class="linkish" id="logout">Log out</button>
+    </nav>
+  </header>
+
+  <main class="dash wrap">
+    <div class="dash-head">
+      <div>
+        <p class="kicker">Your dashboard</p>
+        <h1>How your videos are doing.</h1>
+      </div>
+      <div class="range" role="radiogroup" aria-label="Time range">
+        <button type="button" role="radio" data-days="7">7 days</button>
+        <button type="button" role="radio" data-days="30" aria-checked="true">30 days</button>
+        <button type="button" role="radio" data-days="90">90 days</button>
+      </div>
+    </div>
+
+    <section class="empty" id="empty" hidden>
+      <h2>No videos yet.</h2>
+      <p>Make your first one and its numbers will show up here.</p>
+      <a class="btn tally lg" href="/app">Make a video <span class="arrow">→</span></a>
+    </section>
+
+    <div id="content" hidden>
+      <section class="kpis" aria-label="Key numbers">
+        <div class="kpi"><p class="kpi-label">Videos made</p><p class="kpi-value" id="k-videos">–</p><p class="kpi-delta" id="d-videos"></p></div>
+        <div class="kpi"><p class="kpi-label">Minutes of video</p><p class="kpi-value" id="k-minutes">–</p><p class="kpi-delta" id="d-minutes"></p></div>
+        <div class="kpi"><p class="kpi-label">Plays</p><p class="kpi-value" id="k-plays">–</p><p class="kpi-delta" id="d-plays"></p></div>
+        <div class="kpi"><p class="kpi-label">Downloads</p><p class="kpi-value" id="k-downloads">–</p><p class="kpi-delta" id="d-downloads"></p></div>
+      </section>
+
+      <div class="grid2">
+        <section class="panel">
+          <div class="panel-head"><h2>Videos made per day</h2><p class="small muted" id="videos-sum"></p></div>
+          <div class="chart" id="chart-videos"></div>
+          <details class="as-table"><summary>Show as table</summary><div id="table-videos"></div></details>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Plays and downloads</h2>
+            <ul class="legend" aria-label="Legend"><li><i style="background:var(--series-1)"></i>Plays</li><li><i style="background:var(--series-2)"></i>Downloads</li></ul>
+          </div>
+          <div class="chart" id="chart-views"></div>
+          <details class="as-table"><summary>Show as table</summary><div id="table-views"></div></details>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Top videos</h2><p class="small muted">All time, by plays and downloads</p></div>
+        <div class="table-wrap"><table class="topvids" id="top"></table></div>
+      </section>
+
+      <div class="grid3">
+        <section class="panel"><div class="panel-head"><h2>Formats</h2></div><div id="formats"></div></section>
+        <section class="panel"><div class="panel-head"><h2>Your style</h2></div><div id="style"></div></section>
+        <section class="panel"><div class="panel-head"><h2>All time</h2></div><dl class="facts" id="facts"></dl></section>
+      </div>
+    </div>
+    <div class="tip" id="tip" role="tooltip" hidden></div>
+  </main>
+  <script src="/js/dashboard.js" type="module"></script>
+</body>
+</html>

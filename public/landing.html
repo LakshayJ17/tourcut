@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tourcut · Turn a website into a product video</title>
+  <meta name="description" content="Paste a link and get a narrated product video, made from real footage of your site. Free, with no watermark.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%2316130f'/><circle cx='16' cy='16' r='6' fill='%23e8461e'/></svg>">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/landing.css">
+</head>
+<body>
+  <header class="top">
+    <a class="wordmark" href="/">Tourcut</a>
+    <nav>
+      <a href="#demo" class="hide-sm">Demo</a>
+      <a href="#examples" class="hide-sm">Examples</a>
+      <a href="#how" class="hide-sm">How it works</a>
+      <a href="#faq" class="hide-sm">FAQ</a>
+      <span data-auth="out"><a href="/login">Log in</a></span>
+      <a class="btn ink sm" href="/signup" data-auth="out">Sign up</a>
+      <a class="btn ink sm" href="/app" data-auth="in" hidden>Open studio</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero wrap">
+      <p class="kicker"><span class="rec"></span>Website in, film out</p>
+      <h1>Paste a link.<br>Get a <em>product video</em>.</h1>
+      <p class="lede">Tourcut tours your site, works out what your product does, and turns it into a narrated video with music, captions and real footage of your pages.</p>
+      <form class="go" action="/app" method="get">
+        <label class="sr" for="go-url">Website address</label>
+        <span class="go-pre mono">https://</span>
+        <input id="go-url" name="url" type="text" inputmode="url" placeholder="yourproduct.com" spellcheck="false" autocomplete="off">
+        <button class="btn tally lg" type="submit">Make the video <span class="arrow">→</span></button>
+      </form>
+      <p class="fine mono">Free · No watermark · Up to 4K</p>
+    </section>
+
+    <section class="demo" id="demo">
+      <div class="wrap">
+        <div class="monitor">
+          <div class="monitor-bar mono">
+            <span><span class="rec"></span>Take 01</span>
+            <span class="hide-sm">Made with Tourcut from one link. No edits afterwards.</span>
+            <span id="tc">00:00:00</span>
+          </div>
+          <figure class="screen">
+            <video id="demo-video" playsinline preload="metadata" poster="/landing/demo.jpg">
+              <source src="/landing/demo-2160.mp4" type="video/mp4" media="(min-width: 1100px)">
+              <source src="/landing/demo.mp4" type="video/mp4">
+            </video>
+            <button class="play" id="demo-play" type="button" aria-label="Play the demo"><span></span></button>
+            <div class="screen-empty" id="demo-empty" hidden>
+              <p>The demo is on its way.</p>
+            </div>
+          </figure>
+        </div>
+        <p class="caption mono">Script, voice, music, captions and edit, all from one link.</p>
+      </div>
+    </section>
+
+
+    <section class="examples wrap" id="examples">
+      <div class="sec-head">
+        <p class="kicker">Real examples</p>
+        <h2>Two websites in. Two videos out.</h2>
+        <p class="sec-sub">Each of these started as nothing but a link. On the left, the site as it is. On the right, the video Tourcut made from it.</p>
+      </div>
+
+      <article class="ex">
+        <header class="ex-head">
+          <h3>Resurge</h3>
+          <p>Competitor research that shows where every fact came from.</p>
+        </header>
+        <div class="ex-pair">
+          <figure class="ex-before">
+            <figcaption class="ex-label mono">Before · the website</figcaption>
+            <div class="ex-frame">
+              <div class="ex-bar mono" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="url">resurge.bylakshayjain.online</span></div>
+              <img src="/landing/examples/resurge-site.jpg" width="1200" height="750" loading="lazy" decoding="async" alt="The Resurge home page: the headline “AI competitor analysis you can check”, a short pitch and a sample competitor report.">
+            </div>
+          </figure>
+          <span class="ex-arrow" aria-hidden="true">→</span>
+          <figure class="ex-after">
+            <figcaption class="ex-label mono">After · the video <span class="len">1:06</span></figcaption>
+            <div class="ex-frame dark">
+              <div class="ex-bar mono" aria-hidden="true"><span><span class="rec"></span>Take</span><span class="t">00:00</span></div>
+              <div class="ex-screen">
+                <video playsinline muted preload="none" poster="/landing/examples/resurge-poster.jpg" aria-label="Tourcut video for Resurge">
+                  <source src="/landing/examples/resurge.mp4" type="video/mp4">
+                </video>
+                <button class="ex-play" type="button" aria-label="Play the Resurge video with sound"><span class="disc"><span></span></span></button>
+              </div>
+            </div>
+          </figure>
+        </div>
+      </article>
+
+      <article class="ex">
+        <header class="ex-head">
+          <h3>BlogNest</h3>
+          <p>A calm blogging platform with AI drafts for writers and quick summaries for readers.</p>
+        </header>
+        <div class="ex-pair">
+          <figure class="ex-before">
+            <figcaption class="ex-label mono">Before · the website</figcaption>
+            <div class="ex-frame">
+              <div class="ex-bar mono" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="url">blognest.bylakshayjain.online</span></div>
+              <img src="/landing/examples/blognest-site.jpg" width="1200" height="750" loading="lazy" decoding="async" alt="The BlogNest home page: the headline “A blogging platform for people with something to say” next to a list of the most liked stories.">
+            </div>
+          </figure>
+          <span class="ex-arrow" aria-hidden="true">→</span>
+          <figure class="ex-after">
+            <figcaption class="ex-label mono">After · the video <span class="len">1:30</span></figcaption>
+            <div class="ex-frame dark">
+              <div class="ex-bar mono" aria-hidden="true"><span><span class="rec"></span>Take</span><span class="t">00:00</span></div>
+              <div class="ex-screen">
+                <video playsinline muted preload="none" poster="/landing/examples/blognest-poster.jpg" aria-label="Tourcut video for BlogNest">
+                  <source src="/landing/examples/blognest.mp4" type="video/mp4">
+                </video>
+                <button class="ex-play" type="button" aria-label="Play the BlogNest video with sound"><span class="disc"><span></span></span></button>
+              </div>
+            </div>
+          </figure>
+        </div>
+      </article>
+    </section>
+
+    <section class="how wrap" id="how">
+      <div class="sec-head">
+        <p class="kicker">How it works</p>
+        <h2>From link to finished video in minutes.</h2>
+      </div>
+      <div class="track" aria-hidden="true">
+        <span>00:00</span><span>00:30</span><span>01:00</span><span>01:30</span><span>02:00</span><span>02:30</span><span>03:00</span>
+      </div>
+      <ol class="clips">
+        <li style="--w:2"><span class="n mono">A1</span><h3>Watch</h3><p>Tourcut opens your site, scrolls through it, and films it on desktop and on mobile.</p></li>
+        <li style="--w:3"><span class="n mono">A2</span><h3>Write</h3><p>It reads every page, finds the story, and writes a script that sticks to what your site actually says.</p></li>
+        <li style="--w:2"><span class="n mono">A3</span><h3>Record</h3><p>A natural-sounding narrator voices the script, over music made to match, with cuts on the beat.</p></li>
+        <li style="--w:3"><span class="n mono">A4</span><h3>Cut</h3><p>Pans, zooms, captions and an end card, timed to every word. Change any line and it updates.</p></li>
+      </ol>
+    </section>
+
+    <section class="formats wrap">
+      <div class="sec-head">
+        <p class="kicker">One link, every format</p>
+        <h2>Widescreen, vertical and square.</h2>
+      </div>
+      <div class="frames">
+        <figure><div class="frame f169"><div class="mock"><span class="m-title"></span><span class="m-win"><i></i><b></b><b></b><b class="short"></b></span><span class="m-cap">Your product, in plain words</span><span class="m-bar"><i></i></span></div></div><figcaption class="mono">Widescreen · YouTube, your site</figcaption></figure>
+        <figure><div class="frame f916"><div class="mock"><span class="m-title"></span><span class="m-win"><i></i><b></b><b></b><b class="short"></b></span><span class="m-cap">Your product, in plain words</span><span class="m-bar"><i></i></span></div></div><figcaption class="mono">Vertical · Reels, Shorts, TikTok</figcaption></figure>
+        <figure><div class="frame f11"><div class="mock"><span class="m-title"></span><span class="m-win"><i></i><b></b><b></b><b class="short"></b></span><span class="m-cap">Your product, in plain words</span><span class="m-bar"><i></i></span></div></div><figcaption class="mono">Square · Social feeds</figcaption></figure>
+      </div>
+    </section>
+
+    <section class="spec wrap">
+      <div class="sec-head sticky-head">
+        <p class="kicker">What you get</p>
+        <h2>Everything a product video needs.</h2>
+      </div>
+      <dl class="rows">
+        <div><dt class="mono">Footage</dt><dd><h3>The real site, moving</h3><p>Your actual pages in motion: scrolling, animations, videos and the mobile view. Nothing is mocked up.</p></dd></div>
+        <div><dt class="mono">Script</dt><dd><h3>Says what the product does</h3><p>Explains your product in the right order, using claims from your own site, not your headings read back.</p></dd></div>
+        <div><dt class="mono">Voice</dt><dd><h3>Narration, not reading</h3><p>Expressive voices with natural pace and emphasis, in styles like studio, warm and broadcast.</p></dd></div>
+        <div><dt class="mono">Sound</dt><dd><h3>A score for every video</h3><p>Seven moods to choose from, with sound effects that land on what's happening on screen.</p></dd></div>
+        <div><dt class="mono">Export</dt><dd><h3>Ready to post anywhere</h3><p>Download in up to 4K, grab a short preview clip for email or chat, or take the voiceover on its own.</p></dd></div>
+        <div><dt class="mono">Edit</dt><dd><h3>Change anything</h3><p>Rewrite a line, swap the voice, music or format, and only the parts you changed are redone.</p></dd></div>
+      </dl>
+    </section>
+
+    <section class="faq wrap" id="faq">
+      <div class="sec-head sticky-head">
+        <p class="kicker">Questions</p>
+        <h2>Good to know.</h2>
+      </div>
+      <div class="qs">
+        <details><summary>Does it cost anything?</summary><p>No. Tourcut is free, and your videos carry no watermark.</p></details>
+        <details><summary>Which sites does it work with?</summary><p>Any public website. Product and landing pages make the best videos, because they say what the product is for.</p></details>
+        <details><summary>How long does a video take?</summary><p>A few minutes, from pasting the link to a video you can watch and download.</p></details>
+        <details><summary>Can I change the video after it's made?</summary><p>Yes. Edit the voiceover or headlines scene by scene, or swap the voice, music, tone or format.</p></details>
+        <details><summary>Who can see my videos?</summary><p>Only you. Your videos are private to your account.</p></details>
+      </div>
+    </section>
+
+    <section class="closer">
+      <div class="wrap">
+        <h2>Try it on your own site.</h2>
+        <form class="go dark" action="/app" method="get">
+          <label class="sr" for="go-url2">Website address</label>
+          <span class="go-pre mono">https://</span>
+          <input id="go-url2" name="url" type="text" inputmode="url" placeholder="yourproduct.com" spellcheck="false" autocomplete="off">
+          <button class="btn tally lg" type="submit">Make the video <span class="arrow">→</span></button>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap">
+      <span><span class="dot"></span>Tourcut</span>
+      <span><a href="#examples">Examples</a><a href="#how">How it works</a><a href="#faq">FAQ</a><a href="/login" data-auth="out">Log in</a><a href="/app" data-auth="in" hidden>Studio</a></span>
+    </div>
+  </footer>
+  <script src="/js/landing.js" type="module"></script>
+</body>
+</html>
