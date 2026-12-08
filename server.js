@@ -32,6 +32,12 @@ await fs.mkdir(OUT, { recursive: true });
 await fs.mkdir(MUSIC, { recursive: true });
 
 const app = express();
+// The server only listens on this machine; on a real server a web front (Caddy, nginx) passes
+// visitors in and says who they are. Trust only that local front, so each visitor's own address
+// (for sign-in limits and view counts) and HTTPS are seen correctly, and nobody else can claim either.
+app.set("trust proxy", "loopback");
+// Cookies are HTTPS-only when the site is served over HTTPS.
+const secureFlag = (res) => (res.req?.secure ? "; Secure" : "");
 app.disable("x-powered-by");
 const PUBLIC = path.join(root, "public");
 
@@ -58,9 +64,9 @@ function readCookie(req, name) {
   return "";
 }
 function setSessionCookie(res, token, maxAge) {
-  res.setHeader("Set-Cookie", `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`);
+  res.setHeader("Set-Cookie", `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secureFlag(res)}`);
 }
-const clearSessionCookie = (res) => res.setHeader("Set-Cookie", `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+const clearSessionCookie = (res) => res.setHeader("Set-Cookie", `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag(res)}`);
 app.use((req, res, next) => {
   req.token = readCookie(req, COOKIE);
   req.user = auth.userForToken(req.token);
@@ -1084,7 +1090,7 @@ const googleRedirectUrl = (req) => (process.env.GOOGLE_REDIRECT_URL || "").trim(
 // every start, so a restart in the middle just means starting the sign-in again.
 const STATE_KEY = crypto.randomBytes(32);
 const signState = (s) => crypto.createHmac("sha256", STATE_KEY).update(s).digest("base64url");
-const setGoogleCookie = (res, value, maxAge) => res.append("Set-Cookie", `${GOOGLE_COOKIE}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=${maxAge}`);
+const setGoogleCookie = (res, value, maxAge) => res.append("Set-Cookie", `${GOOGLE_COOKIE}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=${maxAge}${secureFlag(res)}`);
 // Only same-site paths are allowed as a destination after logging in (same rule as public/js/auth.js).
 function safeNext(n) {
   n = typeof n === "string" ? n : "";

@@ -300,3 +300,137 @@ Open <http://localhost:3000>, log in, and make a video from the studio. The firs
 ## Filming a site on your own machine
 
 By default Tourcut refuses addresses on your computer or private network (for example `http://localhost:5173`), so a public server can't be used to look inside its network. To film a local site while testing, add `ALLOW_PRIVATE_URLS=1` to `.env` and restart. Remove it again before putting the server online.
+
+---
+
+## Put it online
+
+Tourcut needs a real server: it runs Chromium and ffmpeg for minutes per video and keeps files on disk. Serverless hosts (Vercel, Netlify, Cloudflare Pages) won't work.
+
+**What you need**
+
+- A Linux server (Ubuntu 24.04) with at least **4 CPU cores, 8 GB RAM and 80 GB disk**. For example Hetzner CX32 or DigitalOcean 8 GB. Oracle Cloud's Always Free Arm server (4 cores, 24 GB) also works if you can get one.
+- A domain, for example `tourcut.example.com`, with an **A record** pointing to the server's IP address.
+
+### 1. Install the tools (on the server)
+
+```bash
+sudo apt update && sudo apt upgrade -y
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs ffmpeg git caddy
+sudo ufw allow OpenSSH && sudo ufw allow 80 && sudo ufw allow 443 && sudo ufw --force enable
+```
+
+### 2. Get the code
+
+```bash
+sudo adduser --disabled-password --gecos "" tourcut
+sudo -iu tourcut
+git clone https://github.com/<you>/tourcut.git app
+cd app
+npm install
+npx playwright install chromium
+exit
+sudo npx --prefix /home/tourcut/app playwright install-deps chromium
+```
+
+### 3. Settings and files that aren't in git
+
+From **your own computer**, copy the settings file and the landing page demo video:
+
+```bash
+scp .env you@SERVER:/tmp/.env
+scp public/landing/demo.mp4 you@SERVER:/tmp/demo.mp4
+```
+
+Then on the server:
+
+```bash
+sudo mv /tmp/.env /home/tourcut/app/.env
+sudo mv /tmp/demo.mp4 /home/tourcut/app/public/landing/demo.mp4
+sudo chown tourcut: /home/tourcut/app/.env /home/tourcut/app/public/landing/demo.mp4
+sudo chmod 600 /home/tourcut/app/.env
+```
+
+In the server's `.env`, make sure `ALLOW_PRIVATE_URLS` is **not** set, and if you use Google sign-in add:
+
+```
+GOOGLE_REDIRECT_URL=https://tourcut.example.com/auth/google/callback
+```
+
+and add that same URL under **Authorized redirect URIs** in Google Cloud Console.
+
+### 4. Keep it running
+
+Create `/etc/systemd/system/tourcut.service`:
+
+```ini
+[Unit]
+Description=Tourcut
+After=network.target
+
+[Service]
+User=tourcut
+WorkingDirectory=/home/tourcut/app
+ExecStart=/usr/bin/node server.js
+Restart=always
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now tourcut
+sudo journalctl -u tourcut -f      # the server's log; Ctrl+C to stop watching
+```
+
+### 5. HTTPS with Caddy
+
+Replace `/etc/caddy/Caddyfile` with:
+
+```
+tourcut.example.com {
+    encode gzip
+    request_body {
+        max_size 25MB
+    }
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+```bash
+sudo systemctl reload caddy
+```
+
+Caddy gets and renews the HTTPS certificate by itself. Tourcut only listens on the server itself; Caddy is the only way in, and Tourcut trusts it to say who each visitor is.
+
+### 6. Create the admin
+
+```bash
+cd /home/tourcut/app && sudo -u tourcut npm run admin -- you@example.com
+```
+
+Open `https://tourcut.example.com` and make a test video. The first one also downloads the voice model (about 90 MB).
+
+### 7. Back up `data/`
+
+`data/` holds every account, each person's AI keys (encrypted) and `secret.key`, which unlocks those keys. **If `secret.key` is lost, every saved AI key is lost with it.** Copy `data/` somewhere safe regularly, for example:
+
+```bash
+sudo tar czf ~/tourcut-data-$(date +%F).tgz -C /home/tourcut/app data
+```
+
+Videos in `output/` are covered by the cloud storage copy (section 6) if you set it up.
+
+### Updating
+
+```bash
+sudo -iu tourcut
+cd app && git pull && npm install
+exit
+sudo systemctl restart tourcut
+```
+
+Videos being made at that moment are picked up again after the restart.

@@ -58,7 +58,7 @@ const RENDER_ARGS = [
 // Standard video colour labels (see the encoder below).
 export const COLOR_TAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
 
-export async function renderFrames(timeline, assetsDir, outFile, { fps = 30, scale = 1, quality = "high", onProgress = () => {}, workers } = {}) {
+export async function renderFrames(timeline, assetsDir, outFile, { fps = 30, scale = 1, quality = "high", onProgress = () => {}, workers, log = () => {} } = {}) {
   const Q = QUALITY[quality] || QUALITY.high;
   const total = Math.ceil(timeline.duration * fps);
   // Big frames use a lot of memory per page: fewer pages in parallel at 1440p and 4K.
@@ -70,73 +70,102 @@ export async function renderFrames(timeline, assetsDir, outFile, { fps = 30, sca
   await fs.rm(segDir, { recursive: true, force: true });
   await fs.mkdir(segDir, { recursive: true });
   const done = new Array(n).fill(0);
-  try {
-    const data = { ...timeline, base: pathToFileURL(assetsDir).href + "/" };
-    const jobs = [];
-    for (let w = 0; w < n; w++) {
-      const from = w * per, to = Math.min(total, from + per);
-      if (from >= to) continue;
-      const seg = path.join(segDir, `seg${String(w).padStart(2, "0")}.mp4`);
-      jobs.push(
-        (async () => {
-          const page = await browser.newPage({ viewport: { width: timeline.width, height: timeline.height }, deviceScaleFactor: scale });
-          page.on("pageerror", (e) => console.error("[compositor]", e.message));
-          await page.goto(COMPOSITOR);
-          await page.evaluate((d) => window.__init(d), data);
-          // Grab frames straight from the compositor surface (much faster than page.screenshot at 4K).
-          const cdp = await page.context().newCDPSession(page);
-          const grab = async () => {
-            for (let attempt = 0; ; attempt++) {
-              try {
-                const shot = await Promise.race([
-                  cdp.send("Page.captureScreenshot", { format: "jpeg", quality: Q.jpeg, optimizeForSpeed: true, clip: { x: 0, y: 0, width: timeline.width, height: timeline.height, scale } }),
-                  new Promise((_, rej) => setTimeout(() => rej(new Error("frame capture timed out")), 120000)),
-                ]);
-                return Buffer.from(shot.data, "base64");
-              } catch (e) {
-                if (attempt >= 2) throw e;
-              }
-            }
-          };
-          const ff = spawn("ffmpeg", [
-            "-y", "-v", "error",
-            "-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(fps), "-i", "-",
-            // Chrome's frames are full-range JPEGs. Players everywhere (Safari, iPhone, Windows,
-            // and sites that re-encode uploads) expect standard video colour: limited range, BT.709,
-            // labelled as such. Unlabelled full-range video looks washed out or too dark in some of them.
-            "-vf", "scale=in_range=pc:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p",
-            "-c:v", "libx264", "-preset", Q.preset, "-crf", String(Q.crf), "-profile:v", "high", "-pix_fmt", "yuv420p",
-            ...COLOR_TAGS,
-            "-x264-params", `keyint=${fps * 2}:min-keyint=${fps}:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv`, "-r", String(fps), seg,
+  const data = { ...timeline, base: pathToFileURL(assetsDir).href + "/" };
+  const ranges = [];
+  for (let w = 0; w < n; w++) {
+    const from = w * per, to = Math.min(total, from + per);
+    if (from < to) ranges.push({ w, from, to, file: path.join(segDir, `seg${String(w).padStart(2, "0")}.mp4`) });
+  }
+
+  // One part of the video: its frames, drawn by its own page and encoded to its own file.
+  // "careful" (used to redo a part that flashed) waits a little longer before each frame.
+  const renderSegment = async ({ w, from, to, file }, careful = false) => {
+    const page = await browser.newPage({ viewport: { width: timeline.width, height: timeline.height }, deviceScaleFactor: scale });
+    page.on("pageerror", (e) => console.error("[compositor]", e.message));
+    await page.goto(COMPOSITOR);
+    await page.evaluate((d) => window.__init(d), data);
+    // Grab frames straight from the compositor surface (much faster than page.screenshot at 4K).
+    const cdp = await page.context().newCDPSession(page);
+    const grab = async () => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const shot = await Promise.race([
+            cdp.send("Page.captureScreenshot", { format: "jpeg", quality: Q.jpeg, optimizeForSpeed: true, clip: { x: 0, y: 0, width: timeline.width, height: timeline.height, scale } }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("frame capture timed out")), 120000)),
           ]);
-          let ffErr = "";
-          ff.stderr.on("data", (d) => (ffErr += d));
-          const closed = new Promise((res, rej) => ff.on("close", (c) => (c === 0 ? res() : rej(new Error(`ffmpeg: ${ffErr}`)))));
-          for (let f = from; f < to; f++) {
-            await page.evaluate((t) => window.__seek(t), f / fps);
-            const buf = await grab();
-            if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once("drain", r));
-            done[w] = f - from + 1;
-            if (f % 10 === 0) onProgress(done.reduce((a, b) => a + b, 0) / total);
-          }
-          ff.stdin.end();
-          await closed;
-          await page.close();
-          return seg;
-        })(),
-      );
+          return Buffer.from(shot.data, "base64");
+        } catch (e) {
+          if (attempt >= 2) throw e;
+        }
+      }
+    };
+    const ff = spawn("ffmpeg", [
+      "-y", "-v", "error",
+      "-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(fps), "-i", "-",
+      // Chrome's frames are full-range JPEGs. Players everywhere (Safari, iPhone, Windows,
+      // and sites that re-encode uploads) expect standard video colour: limited range, BT.709,
+      // labelled as such. Unlabelled full-range video looks washed out or too dark in some of them.
+      "-vf", "scale=in_range=pc:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p",
+      "-c:v", "libx264", "-preset", Q.preset, "-crf", String(Q.crf), "-profile:v", "high", "-pix_fmt", "yuv420p",
+      ...COLOR_TAGS,
+      "-x264-params", `keyint=${fps * 2}:min-keyint=${fps}:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv`, "-r", String(fps), file,
+    ]);
+    let ffErr = "";
+    ff.stderr.on("data", (d) => (ffErr += d));
+    const closed = new Promise((res, rej) => ff.on("close", (c) => (c === 0 ? res() : rej(new Error(`ffmpeg: ${ffErr}`)))));
+    for (let f = from; f < to; f++) {
+      await page.evaluate((t) => window.__seek(t), f / fps);
+      if (careful) await page.evaluate(() => new Promise((r) => setTimeout(r, 40)));
+      const buf = await grab();
+      if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once("drain", r));
+      if (!careful) {
+        done[w] = f - from + 1;
+        if (f % 10 === 0) onProgress(done.reduce((a, b) => a + b, 0) * 0.97 / total);
+      }
     }
-    const segs = await Promise.all(jobs);
-    onProgress(1);
+    ff.stdin.end();
+    await closed;
+    await page.close();
+  };
+  const join = async () => {
     const list = path.join(segDir, "list.txt");
-    await fs.writeFile(list, segs.map((s) => `file '${path.resolve(s).replace(/'/g, "'\\''")}'`).join("\n"));
+    await fs.writeFile(list, ranges.map((r) => `file '${path.resolve(r.file).replace(/'/g, "'\\''")}'`).join("\n"));
     await run("ffmpeg", ["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", outFile]);
+  };
+
+  try {
+    await Promise.all(ranges.map((r) => renderSegment(r)));
+    await join();
+    // Flash check: a frame that pops out from both its neighbours is a drawing fault, never
+    // an effect. Redo just the parts that have one, more carefully, then check again.
+    let flashes = await findFlashes(outFile).catch((e) => (log(`[dev] Flash check skipped: ${e.message.slice(0, 160)}`), []));
+    if (flashes.length) {
+      const redo = ranges.filter((r) => flashes.some((f) => f >= r.from && f < r.to));
+      log(`[dev] Flash check: ${flashes.length} flashing frame(s) at ${flashes.slice(0, 8).map((f) => (f / fps).toFixed(2) + "s").join(", ")}; redoing ${redo.length} part(s)`);
+      await Promise.all(redo.map((r) => renderSegment(r, true)));
+      await join();
+      flashes = await findFlashes(outFile).catch(() => []);
+      log(flashes.length ? `[dev] Flash check: ${flashes.length} flashing frame(s) remain at ${flashes.slice(0, 8).map((f) => (f / fps).toFixed(2) + "s").join(", ")}` : "[dev] Flash check: fixed");
+    } else log("[dev] Flash check: no flashing frames");
+    onProgress(1);
   } finally {
     await browser.close();
     await fs.rm(segDir, { recursive: true, force: true }).catch(() => {});
   }
   return outFile;
 }
+
+// Frames (by index) that differ sharply from both neighbours while those neighbours are
+// calm: a one-frame flash. Measured on a small copy, so it takes seconds.
+export async function findFlashes(file, { jump = 6, calm = 1.5 } = {}) {
+  const txt = await output("ffmpeg", ["-v", "error", "-i", file, "-vf", "scale=320:-2,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"]);
+  // d[k] is how much frame k+1 differs from frame k
+  const d = [...txt.matchAll(/YAVG=([\d.]+)/g)].map((m) => +m[1]);
+  const out = [];
+  for (let k = 1; k < d.length - 1; k++) if (d[k] > jump && d[k + 1] > jump && d[k - 1] < calm && (d[k + 2] ?? 0) < calm) out.push(k + 1);
+  return out;
+}
+
 
 // Mix narration (already processed per clip) + room tone + music ducked under the voice.
 export async function mixAudio({ clips, duration, music, musicVolume = 0.18, roomTone = true, sfx = null, sfxVolume = 0.7, outFile }) {
@@ -191,6 +220,17 @@ export async function mux(video, audio, outFile) {
 export async function makeThumbnail(video, at, outFile) {
   await run("ffmpeg", ["-y", "-v", "error", "-ss", String(at), "-i", video, "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "3", outFile]);
   return outFile;
+}
+
+function output(cmd, args) {
+  return new Promise((res, rej) => {
+    const p = spawn(cmd, args);
+    let out = "", err = "";
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => (err += d));
+    p.on("error", rej);
+    p.on("close", (c) => (c === 0 ? res(out) : rej(new Error(`${cmd} failed: ${err.slice(-400)}`))));
+  });
 }
 
 export function run(cmd, args) {

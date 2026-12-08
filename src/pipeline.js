@@ -273,7 +273,7 @@ export async function produce(job, capture, ctx) {
   log("Putting the video together");
   log(`[dev] Rendering ${Math.ceil(duration * fps)} frames at ${outW}×${outH}, ${fps} fps, ${opts.quality || "high"} quality`);
   const t0 = Date.now();
-  await renderFrames(timeline, dir, silent, { fps, scale, quality: opts.quality, onProgress: (p) => progress(0.64 + p * 0.3) });
+  await renderFrames(timeline, dir, silent, { fps, scale, quality: opts.quality, log, onProgress: (p) => progress(0.64 + p * 0.3) });
   log(`[dev] Rendered in ${((Date.now() - t0) / 1000).toFixed(0)}s`);
   await fs.rm(path.join(dir, "live"), { recursive: true, force: true }); // frames are big; the video has them
   scenes.forEach((s) => delete s.live);
