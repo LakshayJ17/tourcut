@@ -1,6 +1,7 @@
 // End-to-end pipeline: capture → script → voice → music → render → mix.
 import fs from "node:fs/promises";
 import path from "node:path";
+import crypto from "node:crypto";
 import { captureSite } from "./capture.js";
 import { writeStoryboard, finalizeStoryboard, geometryFor } from "./script/index.js";
 import { wordsOf, overlap } from "./script/llm.js";
@@ -77,14 +78,48 @@ export async function runJob(job, ctx) {
 }
 
 // Can be re-run after the user edits the storyboard.
+// Voice recordings are reused between versions: each one is saved with a fingerprint of
+// everything that changes how it sounds (words, voice, pace, tone, voice style, delivery).
+// A line whose fingerprint is unchanged isn't recorded again.
+const voiceKey = (parts) => crypto.createHash("sha1").update(JSON.stringify(parts)).digest("hex").slice(0, 20);
+// Stored by fingerprint (not by scene), so moved or duplicated scenes find theirs too.
+async function reuseVoice(voiceDir, _id, key) {
+  try {
+    const meta = JSON.parse(await fs.readFile(path.join(voiceDir, `k-${key}.json`), "utf8"));
+    const file = path.join(voiceDir, `k-${key}.wav`);
+    await fs.access(file);
+    return { file, duration: meta.duration, captions: meta.captions || [] };
+  } catch {
+    return null;
+  }
+}
+async function saveVoice(voiceDir, _id, key, vo) {
+  try {
+    await fs.copyFile(vo.file, path.join(voiceDir, `k-${key}.wav`));
+    await fs.writeFile(path.join(voiceDir, `k-${key}.json`), JSON.stringify({ duration: vo.duration, captions: vo.captions }));
+  } catch {}
+}
+
+// The person's brand kit (name, accent colour, logo) over what was read from the site.
+export function withBrand(capture, kit) {
+  if (!kit) return capture;
+  const brand = { ...capture.brand, colors: { ...(capture.brand?.colors || {}) } };
+  if (kit.name && kit.name !== brand.name) (brand.siteName = brand.name), (brand.name = kit.name);
+  if (kit.accent) brand.colors.accent = kit.accent;
+  if (kit.logo) brand.logo = kit.logo;
+  return { ...capture, brand };
+}
+
 export async function produce(job, capture, ctx) {
   const { log, stage, progress, save, musicDir } = ctx;
   const dir = job.dir;
   const opts = job.options;
   const tone = TONES[opts.tone] || TONES.confident;
   capture ||= JSON.parse(await fs.readFile(path.join(dir, "capture.json"), "utf8"));
+  capture = withBrand(capture, job.brandKit);
   job.storyboard = finalizeStoryboard(job.storyboard, capture, opts);
-  const version = (job.version || 0) + 1;
+  // Past every version kept so far, so a restored older version is never overwritten.
+  const version = Math.max(job.version || 0, ...(job.versions || []).map((v) => v.v)) + 1;
 
   // Music choice first: with a generated score, every cut lands on the beat.
   const choice = opts.music || "auto";
@@ -104,10 +139,19 @@ export async function produce(job, capture, ctx) {
   const remote = String(voice || "").startsWith("gemini:");
   const speed = tone.speed * (Number(opts.speed) || 1);
   const spokenIdx = scenes.map((s, i) => (s.voiceover ? i : -1)).filter((i) => i >= 0);
-  let doneCount = 0;
+  // An AI voice reads the whole script in one take, so its lines depend on the whole script.
+  const script = remote ? spokenIdx.map((i) => scenes[i].voiceover) : null;
+  const keyOf = (i, v = voice) => voiceKey([scenes[i].voiceover, v, speed, opts.tone, opts.voiceFx, Number(opts.pitch) || 0, scenes[i].delivery || "", script]);
+  let reused = 0;
+  for (const i of spokenIdx) {
+    const vo = await reuseVoice(voiceDir, scenes[i].id, keyOf(i));
+    if (vo) (vos[i] = vo), reused++;
+  }
+  if (reused) log(`[dev] Reusing ${reused} of ${spokenIdx.length} voice lines from the last version`);
+  let doneCount = reused;
   // Gemini voices: the whole script in one take (one request, one continuous performance).
   // If that fails, the whole video uses one local voice rather than a mix.
-  if (remote) {
+  if (remote && reused < spokenIdx.length) {
     try {
       if (!geminiVoicesReady()) throw new Error("no Gemini key");
       log("Recording the voiceover");
@@ -120,6 +164,7 @@ export async function produce(job, capture, ctx) {
       for (const [k, i] of spokenIdx.entries()) {
         takes[k].file = await processVoice(takes[k].file, path.join(voiceDir, `${scenes[i].id}.wav`), { fx: opts.voiceFx, pitch: opts.pitch });
         vos[i] = takes[k];
+        await saveVoice(voiceDir, scenes[i].id, keyOf(i), takes[k]);
       }
       doneCount = spokenIdx.length;
       log(`[dev] Recorded ${spokenIdx.length} lines with ${voice.slice(7)}`);
@@ -133,10 +178,15 @@ export async function produce(job, capture, ctx) {
   }
   const record = async (i) => {
     const s = scenes[i];
-    if (!s.voiceover) return;
+    if (!s.voiceover || vos[i]) return;
+    const kept = await reuseVoice(voiceDir, s.id, keyOf(i));
+    if (kept) return void (vos[i] = kept);
     const vo = await synthesize(s.voiceover, path.join(voiceDir, `${s.id}-raw.wav`), { voice, speed, tone: opts.tone, log });
     vo.file = await processVoice(vo.file, path.join(voiceDir, `${s.id}.wav`), { fx: opts.voiceFx, pitch: opts.pitch });
     vos[i] = vo;
+    // Saved under the voice that actually spoke it: once an unavailable AI voice works again,
+    // its lines are recorded in it rather than reusing the stand-in.
+    await saveVoice(voiceDir, s.id, keyOf(i), vo);
     log(`[dev] Recorded voice ${++doneCount}/${scenes.filter((x) => x.voiceover).length}`);
     progress(0.34 + (0.12 * doneCount) / scenes.length);
   };
@@ -150,7 +200,7 @@ export async function produce(job, capture, ctx) {
   // video is still short of the requested length, the extra goes into those pauses.
   const lead = (i) => (i === 0 ? 0.6 : 0.5);
   const tail = (i) => (i === scenes.length - 1 ? 1.6 : 0.65);
-  const natural = scenes.map((s, i) => Math.max(MIN_DUR[s.type] || 3.5, lead(i) + (vos[i]?.duration || 0) + tail(i)));
+  const natural = scenes.map((s, i) => Math.max(MIN_DUR[s.type] || 3.5, lead(i) + (vos[i]?.duration || 0) + tail(i)) + (Number(s.hold) || 0));
   const target = Number(opts.length) || 60;
   const short = target * 0.97 - natural.reduce((a, b) => a + b, 0);
   const middle = scenes.length > 2 ? scenes.length - 2 : 1;
@@ -239,7 +289,29 @@ export async function produce(job, capture, ctx) {
   job.version = version;
   job.video = name;
   job.duration = duration;
+  await keepVersion(job);
   save();
+}
+
+// Version history: each finished version keeps its video, thumbnail and timing file
+// (video-vN.mp4, thumb-vN.jpg, timeline-vN.json) plus the script and settings that made it,
+// so going back restores the script as well. The newest few are kept.
+export const VERSIONS_KEPT = 3;
+export async function keepVersion(job, at) {
+  const v = job.version;
+  if (!v || !job.video) return;
+  const dir = job.dir;
+  for (const [from, to] of [["thumb.jpg", `thumb-v${v}.jpg`], ["timeline.json", `timeline-v${v}.json`]])
+    await fs.copyFile(path.join(dir, from), path.join(dir, to)).catch(() => {});
+  const entry = {
+    v,
+    video: job.video,
+    at: at || new Date().toISOString(),
+    duration: job.duration || 0,
+    scenes: JSON.parse(JSON.stringify(job.storyboard?.scenes || [])),
+    options: JSON.parse(JSON.stringify(job.options || {})),
+  };
+  job.versions = [...(job.versions || []).filter((x) => x.v !== v), entry].sort((a, b) => a.v - b.v).slice(-VERSIONS_KEPT);
 }
 
 // Finds and fixes what would look broken, up to three rounds:
@@ -303,6 +375,51 @@ function toTour(sc, { page, sections }, capture) {
 //  - act:    the click or typing lands as the control is named
 //  - hover:  the cursor reaches each card as its phrase starts
 const clampN = (v, a, b) => Math.max(a, Math.min(b, v));
+// A timeline for the studio's preview: the scenes laid out as a render would, but with no
+// new recording. A line spoken before keeps its real timing and captions; a new or edited
+// one is timed from its word count, with captions spread over that time.
+export function previewTimeline(scenes, before, capture, opts) {
+  const tone = TONES[opts.tone] || TONES.confident;
+  const rate = 2.6 * tone.speed * (Number(opts.speed) || 1); // words a second
+  const lead = (i) => (i === 0 ? 0.6 : 0.5);
+  const tail = (i) => (i === scenes.length - 1 ? 1.6 : 0.65);
+  let t = 0;
+  const out = scenes.map((src, i) => {
+    const s = { ...src };
+    delete s.live; // live footage isn't kept after a render; the preview uses the pictures
+    const old = before.find((b) => b.voiceover && b.voiceover === s.voiceover && b.captions?.length);
+    let spoken = 0;
+    if (old) {
+      s.captions = old.captions;
+      spoken = old.captions.at(-1).end;
+    } else if (s.voiceover) {
+      const words = s.voiceover.split(/\s+/).filter(Boolean);
+      spoken = words.length / rate;
+      const chunks = [];
+      for (let k = 0; k < words.length; k += 7) chunks.push(words.slice(k, k + 7).join(" "));
+      s.captions = chunks.map((text, k) => ({ text, start: (spoken * k) / chunks.length, end: (spoken * (k + 1)) / chunks.length }));
+    } else s.captions = [];
+    s.start = +t.toFixed(3);
+    s.voiceStart = lead(i);
+    s.dur = +(Math.max(MIN_DUR[s.type] || 3.5, lead(i) + spoken + tail(i)) + (Number(s.hold) || 0)).toFixed(3);
+    s.beat = beatsFor(s);
+    t += s.dur;
+    return s;
+  });
+  const fmt = FORMATS[opts.format] || FORMATS["16:9"];
+  return {
+    ...fmt,
+    duration: +t.toFixed(3),
+    captions: opts.captions !== false,
+    captionStyle: opts.captionStyle || "pill",
+    style: opts.style || "dynamic",
+    brand: capture.brand,
+    pages: capture.pages.map((p) => ({ id: p.id, image: p.image, width: p.width, height: p.height })),
+    mobile: capture.mobile,
+    scenes: out,
+  };
+}
+
 export function beatsFor(s) {
   const d = s.dur, vs = s.voiceStart || 0;
   const caps = (s.captions || []).map((c) => ({ start: c.start + vs, end: c.end + vs, text: c.text }));

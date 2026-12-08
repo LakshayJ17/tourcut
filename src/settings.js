@@ -20,7 +20,6 @@ const als = new AsyncLocalStorage();
 export function withUserKeys(keys, fn) {
   return als.run({ geminiKey: keys?.geminiKey || "", groqKey: keys?.groqKey || "", geminiModel: keys?.geminiModel || "", groqModel: keys?.groqModel || "" }, fn);
 }
-export const inUserContext = () => !!als.getStore();
 
 export function getSettings() {
   const store = als.getStore();

@@ -4,7 +4,7 @@
 //      gemini / groq (free API tiers) · ollama (free, local) · claude (paid) · builtin (offline fallback)
 // 3. finalizeStoryboard() turns shots into camera moves (scrolls, zooms, cursor, transitions).
 import { writeBuiltin } from "./builtin.js";
-import { planShots } from "./plan.js";
+import { planShots, cardItems } from "./plan.js";
 import { writeWithLLM } from "./llm.js";
 import { ollamaStatus, ollamaChat, ensureOllama } from "./ollama.js";
 import { claudeStatus, claudeChat } from "./claude.js";
@@ -115,6 +115,40 @@ export async function writeStoryboard(capture, opts, log = () => {}) {
   return finalizeStoryboard(writeBuiltin(capture, opts, slots), capture, opts);
 }
 
+// Rewrites one narration line (shorter, punchier or plainer) with the same AI writers and
+// fallbacks as the script, using the person's own keys. Returns null if no AI is available.
+const REWRITE_HOW = {
+  shorter: "Make it noticeably shorter (about two thirds of the words) while keeping the main point.",
+  punchier: "Make it punchier and more vivid: concrete verbs, a confident rhythm, no hype words. Keep about the same length.",
+  plainer: "Make it plainer: everyday words a 12-year-old would understand, no jargon. Keep about the same length.",
+};
+export async function rewriteLine({ text, how, headline = "", brand = "", writer = "auto", ollamaModel, log = () => {} }) {
+  const order = writer === "auto" || writer === "builtin" ? ["gemini", "groq", "ollama", "claude"] : [writer, ...["gemini", "groq", "ollama"].filter((x) => x !== writer)];
+  const req = {
+    system: "You edit voiceover lines for short product videos. The line is read aloud by a narrator. Keep every fact with exactly the same meaning (do not turn 'from day one' into 'instantly', 'most' into 'all', and so on); never add claims, numbers, timings or features. Shorter means dropping words, not changing what is said. No dashes, no emoji, no quotation marks. One or two sentences.",
+    user: `Product: ${brand}\nOn-screen headline for this scene: ${headline || "(none)"}\nCurrent line: ${text}\n\n${REWRITE_HOW[how] || REWRITE_HOW.punchier}`,
+    schema: { type: "object", properties: { line: { type: "string" } }, required: ["line"] },
+  };
+  for (const name of order) {
+    let w;
+    try {
+      w = await resolveWriter(name, null, { writer: name, ollamaModel, log });
+    } catch (e) {
+      log(`[dev] rewrite ${name}: ${e.message}`);
+      continue;
+    }
+    if (!w) continue;
+    try {
+      const out = await w.chat(req);
+      const line = humanize(noDashes(String(out?.line || "").replace(/["“”]/g, "").trim()));
+      if (line) return { line, by: w.label };
+    } catch (e) {
+      log(`[dev] rewrite with ${w.label} failed: ${String(e.message).split("\n")[0].slice(0, 160)}`);
+    }
+  }
+  return null;
+}
+
 // Turn section references into concrete camera moves; validate everything.
 export function finalizeStoryboard(raw, capture, opts = {}) {
   const pages = Object.fromEntries(capture.pages.map((p) => [p.id, p]));
@@ -130,9 +164,13 @@ export function finalizeStoryboard(raw, capture, opts = {}) {
     const page = pages[s.page] || capture.pages[0];
     const sections = page.sections.filter((x) => x.kind !== "header" && x.kind !== "footer");
     const sec = Number.isInteger(s.section) && sections[s.section] ? sections[s.section] : s.type === "browser" && i <= 2 ? sections[0] : sections[Math.min(i, sections.length - 1)];
+    // Floating cards need at least three items that can each stand alone; otherwise the
+    // section is shown whole, with a camera that differs from the shot before.
+    let type = s.type;
+    if (type === "montage" && cardItems(sec, page.width, page.height).length < 3) type = ["focus", "browser"].find((t) => t !== scenes[i - 1]?.type && t !== scenes[i + 1]?.type) || "browser";
     const scene = {
       id: `s${i + 1}`,
-      type: s.type,
+      type,
       page: page.id,
       section: Math.max(0, sections.indexOf(sec)),
       voiceover: humanize(String(s.voiceover || "").trim()),
@@ -144,6 +182,7 @@ export function finalizeStoryboard(raw, capture, opts = {}) {
       ...(s.transition ? { transition: s.transition } : {}),
       ...(s.action ? { action: s.action } : {}),
       ...(s.stat ? { stat: String(s.stat).slice(0, 16) } : {}),
+      ...(s.hold > 0 ? { hold: Math.min(3, Number(s.hold)) } : {}),
     };
     Object.assign(scene, geometryFor(scene, page, sec, capture));
     return scene;
@@ -164,6 +203,11 @@ export function finalizeStoryboard(raw, capture, opts = {}) {
     }
   }
 
+  // A brand name from the person's brand kit replaces titles that were just the site's name.
+  if (capture.brand.siteName) {
+    const same = (x) => String(x || "").trim().toLowerCase() === capture.brand.siteName.trim().toLowerCase();
+    for (const sc of out) if (same(sc.headline)) sc.headline = capture.brand.name;
+  }
   // Intro/outro always carry the brand.
   for (const sc of out) if (sc.type === "intro") sc.headline ||= capture.brand.name;
   const last = out.at(-1);
@@ -246,10 +290,12 @@ export function geometryFor(scene, page, sec, capture) {
     }
     case "montage": {
       // Floating cards: the section's repeated items (posts, products, topics...).
-      let items = (sec.items || []).filter((it) => it.x >= 0 && it.x + it.w <= page.width + 2 && it.y >= 0 && it.y + it.h <= page.height && it.w > 110 && it.h >= 90).slice(0, 4);
+      // Only items that stand alone (see cardItems). If there are none, the one card is the
+      // section itself, whole: never an arbitrary slice of the page.
+      let items = cardItems(sec, page.width, page.height).slice(0, 4);
       if (items.length < 2) {
-        const h = Math.min(sec.h, 700);
-        items = [0, 1, 2].map((k) => ({ x: sec.x || 0, y: clamp(sec.y + k * h * 0.33, 0, page.height - 300), w: Math.min(sec.w || page.width, page.width), h: 300 }));
+        const w = Math.min(sec.w || page.width, page.width);
+        items = [{ x: clamp(sec.x || 0, 0, page.width - w), y: clamp(sec.y, 0, Math.max(0, page.height - 300)), w, h: clamp(sec.h, 300, Math.min(900, page.height)) }];
       }
       g.items = items.map(({ x, y, w, h }) => ({ x, y, w, h }));
       g.scroll = [0, 0];

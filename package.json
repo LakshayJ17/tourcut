@@ -8,10 +8,11 @@
     "setup": "npm install && npx playwright install chromium",
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "admin": "node scripts/admin.mjs"
+    "admin": "node scripts/admin.mjs",
+    "storage:check": "node scripts/storage-check.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.12"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

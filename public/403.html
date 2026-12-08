@@ -4,21 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Not allowed · Tourcut</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%2316130f'/><circle cx='16' cy='16' r='6' fill='%23e8461e'/></svg>">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/js/theme.js"></script>
   <link rel="stylesheet" href="/css/base.css">
-  <style>
-    .gate { max-width: 620px; margin: 0 auto; padding: 120px 40px; }
-    .gate .code { font-family: var(--mono); font-size: 12px; color: var(--tally); letter-spacing: 0.08em; }
-    .gate h1 { font-size: 56px; line-height: 1; margin: 14px 0 18px; }
-    .gate p { color: var(--ink2); font-size: 17px; margin: 0 0 28px; }
-  </style>
+  <link rel="stylesheet" href="/css/auth.css">
 </head>
 <body>
-  <header class="top"><a class="wordmark" href="/">Tourcut</a><nav><a href="/app">Studio</a></nav></header>
+  <header class="top"><a class="wordmark" href="/">Tourcut</a><nav><button type="button" class="theme-btn" data-theme-toggle aria-label="Switch between light and dark" title="Light or dark"><svg class="when-light" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M16.5 11.6A7 7 0 0 1 8.4 3.5a6.5 6.5 0 1 0 8.1 8.1z"/></svg><svg class="when-dark" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3L6 14M14 6l1.3-1.3"/></svg></button><a href="/app">Studio</a></nav></header>
   <main class="gate">
-    <p class="code">403 · ADMINS ONLY</p>
+    <p class="code">Admins only</p>
     <h1>This page is for admins.</h1>
-    <p>Your account can make and manage its own videos, but not the admin dashboard. If you need access, ask your Tourcut admin to change your role.</p>
+    <p class="body">Your account can make and manage its own videos, but not the admin dashboard. If you need access, ask your Tourcut admin to change your role.</p>
     <a class="btn ink lg" href="/app">Back to the studio <span class="arrow">→</span></a>
   </main>
 </body>

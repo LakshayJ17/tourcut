@@ -487,9 +487,9 @@ function buildScene(s, imgs, ghost) {
     const L = browserLayout(titled ? "titled" : "full");
     const B = makeBrowser(cam, L, img, domain);
     B.vp._probe = (lt) => ({ img, x: 0, y: (s.scroll || [0, 0])[1], w: page.width, h: 900, pw: page.width });
-    let titleWords = [], marker = () => {};
+    let titleWords = [], marker = () => {}, titleEl = null;
     if (titled) {
-      const title = el("div", "txt", cam, { left: px(L.x), top: px(LAND ? (L.y - 92 * u) : L.y - 130 * u), right: px(W - L.x - L.w), fontSize: px((LAND ? 52 : 58) * u * (s.textScale || 1)), fontWeight: 650, letterSpacing: "-0.03em", color: theme.fg, whiteSpace: LAND ? "nowrap" : "normal", lineHeight: 1.08 });
+      const title = titleEl = el("div", "txt", cam, { left: px(L.x), top: px(LAND ? (L.y - 92 * u) : L.y - 130 * u), right: px(W - L.x - L.w), fontSize: px((LAND ? 52 : 58) * u * (s.textScale || 1)), fontWeight: 650, letterSpacing: "-0.03em", color: theme.fg, whiteSpace: LAND ? "nowrap" : "normal", lineHeight: 1.08 });
       titleWords = splitWords(title, s.headline);
       marker = addMarker(titleWords);
     }
@@ -616,6 +616,9 @@ function buildScene(s, imgs, ghost) {
         callout.style.transform = `scale(${(0.6 + 0.4 * cp) / Math.sqrt(z)}) translateY(${(1 - clamp(cp)) * 8 * u}px)`;
       }
       if (titleWords.length) { animateWords(titleWords, lt, 0.15, 0.06, 0.75); marker(lt, 0.9); }
+      // The headline sits above the window inside the camera, so a punch-in would push it off the top
+      // edge half cut; it fades out as the camera moves in (it has been read by then).
+      if (titleEl) titleEl.style.opacity = String(1 - clamp((z - 1.05) / 0.12));
       updateCursor(cursor, pathCache, lt, z, clickAt ? clickAt(d) : null, cursorFrom);
     };
     return sc;
@@ -669,7 +672,11 @@ function buildScene(s, imgs, ghost) {
     const stage = el("div", "deck", deck, { left: 0, top: 0, width: px(deckW), height: px(deckH) });
     const items = (s.items || []).slice(0, 4);
     const n = items.length;
-    const cw = LAND ? deckW * (n >= 3 ? 0.46 : 0.56) : deckW * 0.66;
+    // Two columns, each card under the one above it with air between: a card never covers another.
+    const cols = n >= 2 && (LAND || n >= 3) ? 2 : 1;
+    const gap = deckW * 0.045;
+    const cw = cols === 2 ? deckW * 0.46 : deckW * 0.66;
+    const colY = [0, deckH * 0.07];
     const cards = items.map((it, k) => {
       // The whole item is always shown: a tall one gets a narrower card, never a cropped one.
       const ratio = it.h / it.w;
@@ -679,15 +686,21 @@ function buildScene(s, imgs, ghost) {
       const cwk = it.w * scale;
       const card = el("div", "card", stage, { width: px(cwk), height: px(ch), borderRadius: px(16 * u), background: theme.bg, boxShadow: theme.shadow, border: `${Math.max(1, u)}px solid ${theme.winBorder}` });
       if (img) { const im = img.cloneNode(); card.appendChild(im); Object.assign(im.style, { width: px(page.width * scale), transform: `translate(${-it.x * scale}px, ${-it.y * scale}px)` }); }
-      // Cascade positions.
-      const col = LAND ? (k % 2) : 0, row = LAND ? Math.floor(k / 2) : k;
-      const x = LAND ? (n >= 3 ? col * deckW * 0.44 + row * deckW * 0.05 : k * deckW * 0.3) : (deckW - cw) / 2 + (k - (n - 1) / 2) * deckW * 0.12;
-      const y = LAND ? (n >= 3 ? row * deckH * 0.46 + col * deckH * 0.08 : k * deckH * 0.2 + deckH * 0.15) : k * deckH * (0.8 / Math.max(1, n)) ;
+      // Staggered columns: the second starts a little lower, each card is centred in its column.
+      const col = k % cols, row = Math.floor(k / cols);
+      const x = (cols === 2 ? col * (cw + gap) : (deckW - cw) / 2) + (cw - cwk) / 2 + (cols === 2 ? 0 : (row % 2 ? 1 : -1) * deckW * 0.04);
+      const y = colY[col];
+      colY[col] += ch + gap;
       card._probe = () => ({ img, x: it.x, y: it.y, w: it.w, h: it.h, pw: page.width });
-      return { card, x, y, z: (n - k) * 30 * u, k, ch, cw: cwk };
+      return { card, x, y, z: (n - k) * 30 * u, k, col, ch, cw: cwk };
     });
-    // Keep the whole stack inside the frame: shrink it if the lowest card would hang off.
-    const fit = Math.min(1, deckH / Math.max(...cards.map((c) => c.y + c.ch)), deckW / Math.max(...cards.map((c) => c.x + c.cw))) * (s.deckScale || 1);
+    // Keep the whole stack inside the frame: shrink it if the lowest card would hang off,
+    // and sit it in the middle of its space.
+    const usedW = Math.max(...cards.map((c) => c.x + c.cw)), usedH = Math.max(...cards.map((c) => c.y + c.ch));
+    const fit = Math.min(1, deckH / usedH, deckW / usedW) * (s.deckScale || 1);
+    const offX = (deckW - usedW) / 2 - Math.min(...cards.map((c) => c.x)) / 2, offY = Math.max(0, (deckH - usedH * fit) / 2);
+    cards.forEach((c) => { c.x += offX; });
+    stage.style.top = px(offY);
     stage.style.transformOrigin = "50% 0";
     sc.upd = (lt, d) => {
       animateWords(hw, lt, 0.15, 0.06, 0.75);
@@ -697,7 +710,7 @@ function buildScene(s, imgs, ghost) {
       cards.forEach((c) => {
         const p = easeOutQuint(range(lt, 0.25 + c.k * 0.14, 1.15 + c.k * 0.14));
         const drift = noise(11 + c.k, lt * 0.5) * 10 * u;
-        const parallax = -lt * (6 + c.k * 4) * u;
+        const parallax = -lt * (6 + c.col * 5) * u; // per column, so cards in one column keep their distance
         c.card.style.opacity = p;
         c.card.style.transform = `translate3d(${c.x + (1 - p) * 120 * u}px, ${c.y + (1 - p) * 220 * u + drift + parallax}px, ${c.z - (1 - p) * 300 * u}px) rotateZ(${(1 - p) * (c.k % 2 ? 6 : -6)}deg)`;
       });
@@ -912,11 +925,12 @@ window.__seek = function (t) {
   const f = Math.floor(t * 24);
   grainEl.style.transform = `translate(${((f * 37) % 64) - 32}px, ${((f * 61) % 64) - 32}px)`;
   fadeEl.style.opacity = easeInOutSine(range(t, D.duration - 0.8, D.duration - 0.05));
-  // Wait for any live frames that changed this tick to be decoded before the screenshot.
-  // Then wait two animation frames so the swap is painted before the capture.
+  // Wait for any live frames that changed this tick to be decoded, then, on every frame,
+  // two animation frames so what changed is fully painted before the capture.
   const p = pending;
   pending = [];
-  return p.length ? Promise.all(p).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))) : undefined;
+  const painted = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  return p.length ? Promise.all(p).then(painted) : painted();
 };
 </script>
 </body>

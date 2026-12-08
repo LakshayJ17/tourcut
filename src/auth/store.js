@@ -74,21 +74,24 @@ export const firstAdmin = () => (sync(), db.users.find((u) => u.role === "admin"
 
 // Sign-ups are always regular users. Admins are made only from the command line
 // on the machine running Tourcut (npm run admin), never through the website.
-export function createUser(email, password, { role = "user" } = {}) {
+// An account made with "Sign in with Google" (googleSub set) has no password,
+// so logging in to it with a password simply never matches.
+export function createUser(email, password, { role = "user", googleSub } = {}) {
   sync();
   email = normEmail(email);
   if (!EMAIL_RE.test(email) || email.length > 254) throw new Error("That doesn't look like an email address.");
-  const bad = validatePassword(password);
+  const bad = googleSub ? null : validatePassword(password);
   if (bad) throw new Error(bad);
   if (findByEmail(email)) throw new Error("There's already an account with that email. Try logging in.");
   const user = {
     id: crypto.randomUUID(),
     email,
-    password: hashPassword(password),
+    password: googleSub ? "" : hashPassword(password),
     role: role === "admin" ? "admin" : "user",
     dailyLimit: null, // null = default
     createdAt: new Date().toISOString(),
   };
+  if (googleSub) user.googleSub = String(googleSub);
   db.users.push(user);
   save();
   return user;
@@ -114,6 +117,7 @@ export function updateUser(id, patch) {
   if ("dailyLimit" in patch) u.dailyLimit = patch.dailyLimit === null || patch.dailyLimit === "" ? null : Math.max(0, Math.min(1000, Math.round(Number(patch.dailyLimit) || 0)));
   if ("storageGB" in patch) u.storageGB = patch.storageGB === null || patch.storageGB === "" ? null : Math.max(0.1, Math.min(10000, Number(patch.storageGB) || 0.1));
   if ("lastLoginAt" in patch) u.lastLoginAt = patch.lastLoginAt;
+  if ("googleSub" in patch && patch.googleSub) u.googleSub = String(patch.googleSub);
   save();
   return u;
 }

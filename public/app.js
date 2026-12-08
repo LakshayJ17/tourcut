@@ -28,6 +28,11 @@ let renderedKey = "";
 // ---------- options state (remembered between visits) ----------
 const DEFAULTS = { review: true, preset: "", aiDirect: true, sfx: true, live: true, length: 60, tone: "confident", writer: "auto", notes: "", format: "16:9", style: "dynamic", captionStyle: "karaoke", voice: "orig:aria", voiceFx: "natural", pitch: 0, speed: 1, music: "auto", fps: 30, resolution: "1080", quality: "high" };
 const opt = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("sitereel:opts") || "{}") };
+// Settings the studio no longer offers: every video is 30 fps, high quality, filmed live,
+// at 1080p or 4K, in an unblended voice at its natural pitch.
+Object.assign(opt, { fps: 30, quality: "high", live: true, pitch: 0 });
+if (!["1080", "2160"].includes(String(opt.resolution))) opt.resolution = Number(opt.resolution) > 1440 ? "2160" : "1080";
+if (String(opt.voice).startsWith("mix:")) opt.voice = DEFAULTS.voice;
 const saveOpt = () => {
   localStorage.setItem("sitereel:opts", JSON.stringify(opt));
   summary();
@@ -35,9 +40,9 @@ const saveOpt = () => {
 
 // Starting points. Each sets a few choices; the server also uses it to steer the script.
 const PRESETS = {
-  launch: { length: 45, format: "16:9", tone: "energetic", style: "dynamic", captionStyle: "bold", music: "auto" },
-  explainer: { length: 90, format: "16:9", tone: "confident", style: "smooth", captionStyle: "pill", music: "auto" },
-  social: { length: 30, format: "9:16", tone: "friendly", style: "dynamic", captionStyle: "karaoke", music: "auto" },
+  launch: { length: 45, format: "16:9" },
+  explainer: { length: 90, format: "16:9" },
+  social: { length: 30, format: "9:16" },
 };
 const syncGroups = () => $$("[data-name]").forEach((g) => $$("[data-v]", g).forEach((b) => b.classList.toggle("on", String(opt[g.dataset.name]) === b.dataset.v)));
 function applyPreset(id) {
@@ -57,7 +62,7 @@ async function init() {
   config = c;
   me = m.user;
   renderMe();
-  if (!config.voices.some((v) => v.id === opt.voice) && !opt.voice.startsWith("mix:")) opt.voice = DEFAULTS.voice;
+  if (!config.voices.some((v) => v.id === opt.voice)) opt.voice = DEFAULTS.voice;
 
   // editor tabs (arrow keys move between them)
   $$(".tabs .tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
@@ -102,7 +107,7 @@ async function init() {
   $$(".row.ai-row").forEach((r) =>
     r.addEventListener("click", (e) => {
       if (!document.body.classList.contains("ai-on") || !e.target.closest("button, input, select")) return;
-      if (e.target.closest(".play, #preview-current, #mix-play")) return;
+      if (e.target.closest(".play, #preview-current")) return;
       opt.aiDirect = false;
       $$('[data-name="aiDirect"] [data-v]').forEach((b) => b.classList.toggle("on", b.dataset.v === "false"));
       saveOpt();
@@ -163,6 +168,9 @@ async function init() {
   $("#side-bg").addEventListener("click", () => sideOpen(false));
   window.addEventListener("popstate", route);
   $("#rerender").addEventListener("click", rerender);
+  initBrand();
+  initPreview();
+  initVersions();
   initShare();
   $("#open-account").addEventListener("click", () => (closeMenu(), openDrawer()));
   $("#open-keys").addEventListener("click", () => (closeMenu(), openKeys()));
@@ -192,6 +200,15 @@ async function init() {
   $("#del-account").addEventListener("click", deleteAccount);
   document.addEventListener("keydown", (e) => e.key === "Escape" && (closeDrawer(), closeMenu(), sideOpen(false)));
   $("#player").addEventListener("timeupdate", markScene);
+
+  // The make button follows you down the settings once the one at the top scrolls out of view.
+  new IntersectionObserver(([en]) => {
+    const show = !en.isIntersecting && !$("#create").hidden;
+    $("#makebar").classList.toggle("show", show);
+    $("#makebar").setAttribute("aria-hidden", String(!show));
+    $("#go2").tabIndex = show ? 0 : -1;
+  }).observe($("#go"));
+  $("#lib-search").addEventListener("input", filterLib);
 
   directState();
   await loadGallery();
@@ -227,7 +244,7 @@ function showTab(name) {
   $("#pane-script").hidden = name !== "script";
   $("#pane-style").hidden = name !== "style";
 }
-const goLabel = () => ($("#go").innerHTML = `${opt.review ? "Write the script" : "Make the video"} <span class="arrow">→</span>`);
+const goLabel = () => $$("#go, #go2").forEach((b) => (b.innerHTML = `${opt.review ? "Write the script" : "Make the video"} <span class="arrow">→</span>`));
 async function deleteVideo(id) {
   const j = lastJob?.id === id ? lastJob : null;
   if (!confirm(`Delete ${j?.brand?.name || "this video"}? This can't be undone.`)) return;
@@ -256,20 +273,17 @@ function directState() {
 function exportHint() {
   const h = $("#export-hint");
   if (!h) return;
-  const notes = [];
-  if (Number(opt.fps) === 60) notes.push("60 fps gives extra-smooth motion.");
-  if (opt.resolution === "2160") notes.push("4K gives the sharpest picture and takes a little longer to make.");
-  else if (opt.resolution === "1440") notes.push("1440p looks crisp on large screens.");
-  if (opt.quality === "max") notes.push("Max quality keeps every detail.");
-  h.textContent = notes.length ? notes.join(" ") : "1080p at 30 fps looks great everywhere.";
+  h.textContent = opt.resolution === "2160" ? "4K gives the sharpest picture and takes a little longer to make." : "1080p looks great everywhere and is the quickest to make.";
 }
 function summary() {
   if (!config) return;
   exportHint();
   const v = voiceName(opt.voice);
   const fx = config.voiceFx.find((f) => f.id === opt.voiceFx)?.label;
-  if (document.body.classList.contains("ai-on")) return ($("#summary").textContent = `${opt.length} s · ${opt.format} · ${resLabel()} ${opt.fps} fps · AI picks voice, music and look`);
-  $("#summary").textContent = `${opt.length} s · ${opt.format} · ${resLabel()} ${opt.fps} fps · ${v}${opt.voiceFx !== "natural" ? `, ${fx.toLowerCase()}` : ""} · ${opt.style} edit`;
+  const text = document.body.classList.contains("ai-on")
+    ? `${opt.length} s · ${opt.format} · ${resLabel()} · AI picks voice, music and look`
+    : `${opt.length} s · ${opt.format} · ${resLabel()} · ${v}${opt.voiceFx !== "natural" ? `, ${fx.toLowerCase()}` : ""} · ${opt.style} edit`;
+  $("#summary").textContent = $("#summary2").textContent = text;
 }
 
 const resLabel = () => (opt.resolution === "2160" ? "4K" : `${opt.resolution}p`);
@@ -505,11 +519,11 @@ let voiceTab = "";
 function buildVoiceUI() {
   const groups = [...new Set(config.voices.map((v) => v.group || "Voices"))];
   // Start on a group the person can actually use (Gemini voices need their own key).
-  voiceTab = groups.find((g) => config.geminiVoices || !config.voices.some((v) => (v.group || "Voices") === g && v.id.startsWith("gemini:"))) || groups[0] || "mix";
+  voiceTab = groups.find((g) => config.geminiVoices || !config.voices.some((v) => (v.group || "Voices") === g && v.id.startsWith("gemini:"))) || groups[0];
   $("#voice-filter").innerHTML =
-    groups.map((g) => `<button type="button" data-v="${esc(g)}">${esc(GROUP_LABEL[g] || g)}</button>`).join("") + `<button type="button" data-v="mix">Blend your own</button>`;
+    groups.map((g) => `<button type="button" data-v="${esc(g)}">${esc(GROUP_LABEL[g] || g)}</button>`).join("");
   const cur = config.voices.find((v) => v.id === opt.voice);
-  voiceTab = opt.voice.startsWith("mix:") ? "mix" : cur?.group || voiceTab;
+  voiceTab = cur?.group || voiceTab;
   $("#voice-filter").addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;
@@ -537,49 +551,18 @@ function buildVoiceUI() {
     saveOpt();
   });
   syncFx();
-  const pitch = $("#pitch");
   const speed = $("#speed");
-  pitch.value = opt.pitch;
   speed.value = opt.speed;
-  const showVals = () => {
-    $("#pitch-val").textContent = (opt.pitch > 0 ? "+" : "") + opt.pitch;
-    $("#speed-val").textContent = `${Number(opt.speed).toFixed(2)}×`;
-  };
-  pitch.addEventListener("input", () => ((opt.pitch = Number(pitch.value)), showVals(), saveOpt()));
+  const showVals = () => ($("#speed-val").textContent = `${Number(opt.speed).toFixed(2)}×`);
   speed.addEventListener("input", () => ((opt.speed = Number(speed.value)), showVals(), saveOpt()));
   showVals();
   $("#preview-current").addEventListener("click", (e) => playPreview(opt.voice, e.currentTarget));
 
-  // mixer
-  const bases = config.voiceBases.map((b) => `<option value="${b.id}">${esc(b.name)} — ${esc(b.desc)}</option>`).join("");
-  $("#mix-a").innerHTML = bases;
-  $("#mix-b").innerHTML = bases;
-  const m = /^mix:([^:]+):([^:]+):(\d+)$/.exec(opt.voice);
-  $("#mix-a").value = m?.[1] || "af_heart";
-  $("#mix-b").value = m?.[2] || "am_michael";
-  $("#mix-pct").value = m?.[3] || 50;
-  const mixId = () => `mix:${$("#mix-a").value}:${$("#mix-b").value}:${$("#mix-pct").value}`;
-  const mixLabel = () => ($("#mix-label").textContent = `${$("#mix-pct").value}% ${baseName($("#mix-a").value)} / ${100 - $("#mix-pct").value}% ${baseName($("#mix-b").value)}`);
-  ["#mix-a", "#mix-b", "#mix-pct"].forEach((s) => $(s).addEventListener("input", mixLabel));
-  mixLabel();
-  $("#mix-play").addEventListener("click", (e) => playPreview(mixId(), e.currentTarget));
-  $("#mix-use").addEventListener("click", () => {
-    if ($("#mix-a").value === $("#mix-b").value) return toast("Pick two different voices to blend", true);
-    opt.voice = mixId();
-    saveOpt();
-    $("#rr-voice").innerHTML = voiceOptions();
-    renderVoiceGrid();
-    toast(`Using your custom voice: ${voiceName(opt.voice)}`);
-  });
   renderVoiceGrid();
 }
 function renderVoiceGrid() {
   $$("#voice-filter button").forEach((b) => b.classList.toggle("on", b.dataset.v === voiceTab));
-  const isMix = voiceTab === "mix";
-  $("#mixer").hidden = !isMix;
-  $("#voice-grid").hidden = isMix;
   $("#current-voice-name").textContent = voiceName(opt.voice);
-  if (isMix) return;
   const list = config.voices.filter((v) => (v.group || "Voices") === voiceTab);
   const locked = (v) => v.id.startsWith("gemini:") && !config.geminiVoices;
   const note = list.some(locked)
@@ -638,8 +621,8 @@ async function create(e) {
   const err = $("#form-error");
   err.hidden = true;
   const btn = $("#go");
-  btn.disabled = true;
-  btn.textContent = "Starting…";
+  btn.disabled = $("#go2").disabled = true;
+  btn.textContent = $("#go2").textContent = "Starting…";
   try {
     const options = { ...opt, review: !!opt.review, aiDirect: document.body.classList.contains("ai-on"), captions: opt.captionStyle !== "off", captionStyle: opt.captionStyle === "off" ? "pill" : opt.captionStyle };
     const r = await api("/api/jobs", { method: "POST", body: JSON.stringify({ url: $("#url").value, options }) });
@@ -653,7 +636,7 @@ async function create(e) {
     err.textContent = ex.message;
     err.hidden = false;
   } finally {
-    btn.disabled = false;
+    btn.disabled = $("#go2").disabled = false;
     goLabel();
   }
 }
@@ -817,6 +800,8 @@ function update(job) {
     finishedSeen = job.id + job.status;
   }
   $("#share").hidden = !(job.status === "done" && job.video);
+  renderVersions(job);
+  if (job.brand) renderBrand(job);
   renderShare(job.share);
   if (job.status === "done" && job.video) {
     working.hidden = true;
@@ -857,18 +842,21 @@ function update(job) {
     $("#rr-style").value = job.options.style || "dynamic";
     $("#rr-music").value = job.options.music || "auto";
     $("#rr-tone").value = job.options.tone || "confident";
-    $("#rr-fps").value = String(job.options.fps || 30);
-    $("#rr-resolution").value = String(job.options.resolution || "1080");
-    $("#rr-quality").value = job.options.quality || "high";
+    $("#rr-resolution").value = Number(job.options.resolution) > 1440 ? "2160" : "1080";
+    const sp = Number(job.options.speed) || 1;
+    $("#rr-speed").value = sp < 0.95 ? "0.9" : sp > 1.05 ? "1.1" : "1";
+    $("#rr-captions").value = job.options.captions === false ? "off" : job.options.captionStyle || "karaoke";
+    $("#rr-sfx").value = String(job.options.sfx !== false);
   }
   if (prev && prev.status !== job.status) loadGallery();
 }
 
 function renderScenes(sb) {
+  if (current && captureOf.id !== current) loadCapture(current).then(() => !$$(".scene-card.dirty").length && renderScenes(sb));
   $("#scenes").innerHTML = sb.scenes
     .map(
       (s, i) => `
-    <div class="scene-card" data-id="${esc(s.id)}" data-type="${esc(s.type)}" data-start="${s.start ?? ""}">
+    <div class="scene-card" data-id="${esc(s.id)}" data-type="${esc(s.type)}" data-start="${s.start ?? ""}" data-page="${esc(s.page || "")}" data-section="${s.section ?? 0}">
       <div class="scene-top">
         <span class="scene-num">${String(i + 1).padStart(2, "0")}</span>
         <span class="scene-type">${esc(TYPE_LABEL[s.type] || s.type)}</span>
@@ -880,42 +868,14 @@ function renderScenes(sb) {
       </div>
       <input class="f-headline" value="${esc(s.headline)}" placeholder="On-screen headline (optional)" readonly>
       <textarea class="f-vo" rows="2" placeholder="Narration" readonly>${esc(s.voiceover)}</textarea>
+      ${sceneMore(s)}
       <div class="scene-removed">Scene ${i + 1} will be left out of the next render. <button type="button" class="linkish" data-act="undo">Undo</button></div>
     </div>`,
     )
     .join("");
   updateRerenderLabel();
-  $$("#scenes .scene-card").forEach((card) => {
-    card.addEventListener("input", () => {
-      card.classList.add("dirty");
-      card.dataset.edited = "1";
-      updateRerenderLabel();
-    });
-    card.addEventListener("click", (e) => {
-      const b = e.target.closest("button[data-act]");
-      if (!b) return;
-      if (b.dataset.act === "edit") setEditing(card, !card.classList.contains("editing"));
-      if (b.dataset.act === "delete") {
-        if ($$("#scenes .scene-card:not(.removed)").length <= 1) return toast("A video needs at least one scene", true);
-        setEditing(card, false);
-        card.classList.add("removed", "dirty");
-        updateRerenderLabel();
-      }
-      if (b.dataset.act === "undo") {
-        card.classList.remove("removed");
-        if (!card.dataset.edited) card.classList.remove("dirty");
-        updateRerenderLabel();
-      }
-    });
-    // Double-click the text to start editing; Escape finishes.
-    card.addEventListener("dblclick", (e) => e.target.matches(".f-vo, .f-headline") && !card.classList.contains("removed") && setEditing(card, true, e.target));
-    card.addEventListener("keydown", (e) => e.key === "Escape" && card.classList.contains("editing") && setEditing(card, false));
-    const ta = $(".f-vo", card);
-    const fit = () => ((ta.style.height = "auto"), (ta.style.height = ta.scrollHeight + "px"));
-    ta.addEventListener("input", fit);
-    requestAnimationFrame(fit);
-    $(".scene-time", card).addEventListener("click", () => seek(Number(card.dataset.start)));
-  });
+  $("#scenes").dataset.moved = "";
+  $$("#scenes .scene-card").forEach(wireCard);
   // Timeline: one block per scene, sized by its length (or by its words before the video exists).
   const timed = sb.scenes.every((s) => s.dur);
   const size = (s) => (timed ? s.dur : Math.max(3, (s.voiceover || "").split(/\s+/).filter(Boolean).length / 2.6));
@@ -937,6 +897,140 @@ function focusScene(i) {
   $$("#scenes .scene-card").forEach((c) => c.classList.toggle("picked", c === card));
   $$("#timeline button").forEach((b, k) => b.classList.toggle("picked", k === i));
 }
+function wireCard(card) {
+  card.addEventListener("input", () => {
+    card.classList.add("dirty");
+    card.dataset.edited = "1";
+    updateRerenderLabel();
+  });
+  wireSceneMore(card);
+  card.addEventListener("click", (e) => {
+    const rw = e.target.closest("[data-rewrite]");
+    if (rw) return rewriteLine(card, rw.dataset.rewrite, rw);
+    const b = e.target.closest("button[data-act]");
+    if (!b) return;
+    if (b.dataset.act === "edit") setEditing(card, !card.classList.contains("editing"));
+    if (b.dataset.act === "up" || b.dataset.act === "down") moveScene(card, b.dataset.act === "up" ? -1 : 1);
+    if (b.dataset.act === "dup") duplicateScene(card);
+    if (b.dataset.act === "delete") {
+      if ($$("#scenes .scene-card:not(.removed)").length <= 1) return toast("A video needs at least one scene", true);
+      setEditing(card, false);
+      card.classList.add("removed", "dirty");
+      updateRerenderLabel();
+    }
+    if (b.dataset.act === "undo") {
+      card.classList.remove("removed");
+      if (!card.dataset.edited) card.classList.remove("dirty");
+      updateRerenderLabel();
+    }
+  });
+  // Double-click the text to start editing; Escape finishes.
+  card.addEventListener("dblclick", (e) => e.target.matches(".f-vo, .f-headline") && !card.classList.contains("removed") && setEditing(card, true, e.target));
+  card.addEventListener("keydown", (e) => e.key === "Escape" && card.classList.contains("editing") && setEditing(card, false));
+  const ta = $(".f-vo", card);
+  const fit = () => ((ta.style.height = "auto"), (ta.style.height = ta.scrollHeight + "px"));
+  ta.addEventListener("input", fit);
+  requestAnimationFrame(fit);
+  $(".scene-time", card).addEventListener("click", () => seek(Number(card.dataset.start)));
+}
+// ---------- scene editor: type, page, part of the page, extra time, order, AI rewrite ----------
+const TYPE_CHOICES = ["browser", "focus", "split", "montage", "statement", "phone"];
+const WEB_TYPES = new Set(["browser", "focus", "split", "montage"]);
+let captureOf = { id: "", pages: [], mobile: false };
+// The captured pages and their parts, for the page pickers (loaded once per video).
+async function loadCapture(id) {
+  if (captureOf.id === id) return captureOf;
+  const c = await api(`/output/${encodeURIComponent(id)}/capture.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const pages = (c?.pages || []).map((p) => {
+    let name = p.title?.split(/\s[|·–—-]\s/)[0]?.trim() || "";
+    try { const u = new URL(p.url); name = u.pathname === "/" ? "Home page" : name || u.pathname; } catch {}
+    return { id: p.id, name, parts: p.sections.filter((x) => x.kind !== "header" && x.kind !== "footer").map((x, k) => (x.heading || `Part ${k + 1}`).slice(0, 60)) };
+  });
+  captureOf = { id, pages, mobile: !!c?.mobile };
+  return captureOf;
+}
+const optionList = (list, cur) => list.map(([v, label]) => `<option value="${esc(v)}"${String(v) === String(cur) ? " selected" : ""}>${esc(label)}</option>`).join("");
+function partOptions(pageId, cur) {
+  const page = captureOf.pages.find((p) => p.id === pageId) || captureOf.pages[0];
+  return optionList((page?.parts || []).map((name, k) => [k, name]), cur);
+}
+function sceneMore(s) {
+  const pickType = TYPE_CHOICES.includes(s.type);
+  const types = TYPE_CHOICES.filter((t) => t !== "phone" || captureOf.mobile).map((t) => [t, TYPE_LABEL[t]]);
+  const web = WEB_TYPES.has(s.type) && captureOf.pages.length;
+  return `<div class="scene-more">
+    <div class="rw" role="group" aria-label="Rewrite the narration with AI"><span>Rewrite</span>
+      <button type="button" class="chip" data-rewrite="shorter">Shorter</button><button type="button" class="chip" data-rewrite="punchier">Punchier</button><button type="button" class="chip" data-rewrite="plainer">Plainer</button>
+    </div>
+    <div class="sm-grid">
+      ${pickType ? `<label class="field"><span class="label">Scene</span><select class="f-type">${optionList(types, s.type)}</select></label>` : ""}
+      <label class="field f-page-wrap"${web ? "" : " hidden"}><span class="label">Page</span><select class="f-page">${optionList(captureOf.pages.map((p) => [p.id, p.name]), s.page)}</select></label>
+      <label class="field f-part-wrap"${web ? "" : " hidden"}><span class="label">Part of the page</span><select class="f-part">${partOptions(s.page, s.section ?? 0)}</select></label>
+      <label class="field"><span class="label">Extra time</span><select class="f-hold">${optionList([[0, "As narrated"], [1, "+1 second"], [2, "+2 seconds"], [3, "+3 seconds"]], s.hold || 0)}</select></label>
+      ${s.type === "outro" ? `<label class="field"><span class="label">Button text</span><input class="f-cta" maxlength="30" value="${esc(s.cta || "")}" placeholder="For example: Try it free"></label>` : ""}
+    </div>
+    <div class="sm-acts">
+      <button type="button" class="btn sm ghost" data-act="up">Move up</button>
+      <button type="button" class="btn sm ghost" data-act="down">Move down</button>
+      <button type="button" class="btn sm ghost" data-act="dup">Duplicate</button>
+    </div>
+  </div>`;
+}
+function wireSceneMore(card) {
+  const type = $(".f-type", card), page = $(".f-page", card), part = $(".f-part", card);
+  type?.addEventListener("change", () => {
+    const web = WEB_TYPES.has(type.value) && captureOf.pages.length;
+    $(".f-page-wrap", card).hidden = $(".f-part-wrap", card).hidden = !web;
+    $(".scene-type", card).textContent = TYPE_LABEL[type.value] || type.value;
+  });
+  page?.addEventListener("change", () => (part.innerHTML = partOptions(page.value, 0)));
+}
+function renumber() {
+  $$("#scenes .scene-card").forEach((c, i) => ($(".scene-num", c).textContent = String(i + 1).padStart(2, "0")));
+}
+function moveScene(card, dir) {
+  const sib = dir < 0 ? card.previousElementSibling : card.nextElementSibling;
+  if (!sib) return;
+  dir < 0 ? sib.before(card) : sib.after(card);
+  $("#scenes").dataset.moved = "1";
+  card.classList.add("dirty");
+  renumber();
+  updateRerenderLabel();
+  card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+function duplicateScene(card) {
+  const copy = card.cloneNode(true);
+  copy.dataset.from = card.dataset.from || card.dataset.id;
+  copy.dataset.new = "1";
+  copy.dataset.id = `new-${Date.now()}`;
+  copy.dataset.start = "";
+  copy.classList.add("dirty");
+  // cloned selects keep their markup but not their current choice
+  $$("select", card).forEach((sel, k) => ($$("select", copy)[k].value = sel.value));
+  card.after(copy);
+  wireCard(copy);
+  renumber();
+  updateRerenderLabel();
+  setEditing(copy, true);
+}
+// AI rewrite of one line; the result replaces the text and can be edited further.
+async function rewriteLine(card, how, btn) {
+  const ta = $(".f-vo", card);
+  const text = ta.value.trim();
+  if (!text) return toast("This scene has no narration to rewrite", true);
+  $$("[data-rewrite]", card).forEach((b) => (b.disabled = true));
+  btn.classList.add("loading");
+  const r = await api(`/api/jobs/${current}/rewrite`, { method: "POST", body: JSON.stringify({ text, how, headline: $(".f-headline", card).value }) });
+  const j = await r.json().catch(() => ({}));
+  $$("[data-rewrite]", card).forEach((b) => (b.disabled = false));
+  btn.classList.remove("loading");
+  if (!r.ok) return toast(j.error || "Couldn't rewrite that line. Try again.", true);
+  card.dataset.before = card.dataset.before || text;
+  ta.value = j.text;
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+  toast("Rewritten. Edit it further or press Undo with Ctrl/Cmd+Z.");
+}
+
 const ICON = {
   edit: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M11.2 2.2a1.6 1.6 0 0 1 2.3 2.3L5.6 12.4 2.5 13.5l1.1-3.1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 3.4l2.6 2.6" stroke="currentColor" stroke-width="1.4"/></svg>',
   done: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -956,9 +1050,13 @@ function setEditing(card, on, focusEl) {
   }
 }
 function updateRerenderLabel() {
+  syncPreviewBtn();
   const removed = $$("#scenes .scene-card.removed").length;
-  const edited = $$("#scenes .scene-card[data-edited]:not(.removed)").length;
-  const parts = [edited && `${edited} edited`, removed && `${removed} removed`].filter(Boolean);
+  const added = $$("#scenes .scene-card[data-new]:not(.removed)").length;
+  const edited = $$("#scenes .scene-card[data-edited]:not(.removed):not([data-new])").length;
+  const moved = $("#scenes")?.dataset.moved === "1";
+  const branded = $("#scenes")?.dataset.brand === "1";
+  const parts = [edited && `${edited} edited`, added && `${added} added`, removed && `${removed} removed`, moved && "reordered", branded && "new brand"].filter(Boolean);
   const review = lastJob?.status === "review";
   const b = $("#rerender");
   b.classList.toggle("tally", review);
@@ -1016,15 +1114,202 @@ function notifyReady(j) {
   }
 }
 
+// The edited script and settings, as sent for a new version and for the preview.
+const collectScenes = () =>
+  $$("#scenes .scene-card:not(.removed)").map((c) => ({
+    id: c.dataset.new ? undefined : c.dataset.id,
+    from: c.dataset.from || undefined,
+    type: $(".f-type", c)?.value || c.dataset.type,
+    headline: $(".f-headline", c).value,
+    voiceover: $(".f-vo", c).value,
+    page: $(".f-page", c)?.value || c.dataset.page || undefined,
+    section: $(".f-part", c) ? Number($(".f-part", c).value) : Number(c.dataset.section) || 0,
+    hold: Number($(".f-hold", c)?.value || 0),
+    ...($(".f-cta", c) ? { cta: $(".f-cta", c).value } : {}),
+  }));
+const collectOptions = () => ({
+  voice: $("#rr-voice").value, voiceFx: $("#rr-fx").value, format: $("#rr-format").value, style: $("#rr-style").value, music: $("#rr-music").value, tone: $("#rr-tone").value,
+  resolution: $("#rr-resolution").value, speed: Number($("#rr-speed").value), captions: $("#rr-captions").value !== "off",
+  captionStyle: $("#rr-captions").value === "off" ? "pill" : $("#rr-captions").value, sfx: $("#rr-sfx").value === "true",
+});
+
+// ---------- brand kit ----------
+// Name, accent colour and logo for this video (instead of what was read from the site),
+// saved straight away so the preview shows them; used by the next version.
+let brandJobId = "";
+async function renderBrand(job) {
+  if (brandJobId === job.id) return;
+  brandJobId = job.id;
+  const kit = job.brandKit || {};
+  const site = job.brand || {};
+  $("#bk-name").value = kit.name || "";
+  $("#bk-name").placeholder = site.name || "";
+  const accent = kit.accent || site.colors?.accent || "#ff488b";
+  $("#bk-accent").value = /^#[0-9a-f]{6}$/i.test(accent) ? accent : "#ff488b";
+  $("#bk-accent-hex").value = $("#bk-accent").value;
+  showLogo(job.id, kit.logo || site.logo);
+  $("#bk-logo-reset").hidden = !kit.logo;
+  const saved = await api("/api/me/brand-kit").then((r) => r.json()).catch(() => ({}));
+  $("#bk-fornew").checked = !!saved.kit;
+}
+function showLogo(id, file) {
+  const img = $("#bk-logo-img");
+  img.hidden = !file;
+  $("#bk-logo-none").hidden = !!file;
+  if (file) img.src = `/output/${encodeURIComponent(id)}/${encodeURIComponent(file)}`;
+}
+async function saveBrand(patch, boxChanged = false) {
+  if (!current) return;
+  // The saved kit is updated while the box is ticked, and removed only by unticking it.
+  const forNew = $("#bk-fornew").checked || boxChanged ? { forNew: $("#bk-fornew").checked } : {};
+  const r = await api(`/api/jobs/${current}/brand`, { method: "POST", body: JSON.stringify({ ...patch, ...forNew }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) return toast(j.error || "Couldn't save that", true), null;
+  if (lastJob) lastJob.brandKit = j.brandKit || undefined;
+  $("#bk-logo-reset").hidden = !j.brandKit?.logo;
+  $("#scenes").dataset.brand = "1";
+  updateRerenderLabel();
+  return j;
+}
+function initBrand() {
+  let t;
+  $("#bk-name").addEventListener("input", () => (clearTimeout(t), (t = setTimeout(() => saveBrand({ name: $("#bk-name").value }), 500))));
+  const setAccent = (v) => {
+    if (!/^#[0-9a-f]{6}$/i.test(v)) return;
+    $("#bk-accent").value = $("#bk-accent-hex").value = v.toLowerCase();
+    clearTimeout(t);
+    t = setTimeout(() => saveBrand({ accent: v }), 300);
+  };
+  $("#bk-accent").addEventListener("input", (e) => setAccent(e.target.value));
+  $("#bk-accent-hex").addEventListener("input", (e) => setAccent(e.target.value.startsWith("#") ? e.target.value : `#${e.target.value}`));
+  $("#bk-logo-file").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    if (f.size > 1e6) return toast("That logo is too big. Use one under 1 MB.", true);
+    const data = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+    const j = await saveBrand({ logo: data });
+    if (j) showLogo(current, j.brandKit?.logo), toast("Logo updated. Preview it or make a new version.");
+  });
+  $("#bk-logo-reset").addEventListener("click", async () => {
+    const j = await saveBrand({ logo: null });
+    if (j) showLogo(current, lastJob?.brand?.logo);
+  });
+  $("#bk-fornew").addEventListener("change", (e) => {
+    const want = e.target.checked;
+    saveBrand({}, true).then((j) => {
+      if (!j) return;
+      $("#bk-fornew").checked = j.forNew;
+      toast(j.forNew ? "New videos will use this colour and logo" : want ? "Pick a colour or upload a logo first" : "New videos will use each site's own look", want && !j.forNew);
+    });
+  });
+}
+
+// ---------- live preview of edits ----------
+// Draws the edited script with the video's own engine, right in the player, before a new
+// version is made. No sound; edited lines are timed from their length.
+const preview = { on: false, raf: 0, t: 0, dur: 0, playing: false, win: null, last: 0 };
+function previewable() {
+  return !!lastJob && lastJob.status === "done" && ($$(".scene-card.dirty").length > 0 || $("#scenes").dataset.moved === "1" || $("#scenes").dataset.brand === "1");
+}
+function syncPreviewBtn() {
+  const b = $("#pv-open");
+  if (b) b.hidden = preview.on || !previewable();
+}
+async function openPreview() {
+  if (!current) return;
+  const btn = $("#pv-open");
+  btn.disabled = true;
+  btn.textContent = "Preparing preview…";
+  const r = await api(`/api/jobs/${current}/preview`, { method: "POST", body: JSON.stringify({ scenes: collectScenes(), options: collectOptions() }) });
+  const tl = await r.json().catch(() => ({}));
+  btn.disabled = false;
+  btn.innerHTML = PV_LABEL;
+  if (!r.ok) return toast(tl.error || "Couldn't preview these changes", true);
+  $("#player").pause();
+  const box = $("#pv");
+  box.hidden = false;
+  preview.on = true;
+  syncPreviewBtn();
+  const frame = $("#pv-frame");
+  frame.style.width = `${tl.width}px`;
+  frame.style.height = `${tl.height}px`;
+  fitPreview(tl);
+  frame.onload = async () => {
+    // An empty frame can report "loaded" first; wait for the engine itself.
+    if (typeof frame.contentWindow?.__init !== "function") return;
+    frame.onload = null;
+    preview.win = frame.contentWindow;
+    await preview.win.__init({ ...tl, base: `${location.origin}/output/${encodeURIComponent(current)}/` });
+    preview.dur = tl.duration;
+    preview.t = 0;
+    $("#pv-seek").max = String(tl.duration);
+    playPreviewLoop(true);
+  };
+  frame.src = `/app/compositor?ts=${Date.now()}`;
+}
+function fitPreview(tl) {
+  const box = $("#pv-stage");
+  const w = box.clientWidth, maxH = Math.min(innerHeight * 0.7, w * (tl.height / tl.width));
+  const k = Math.min(w / tl.width, maxH / tl.height);
+  box.style.height = `${tl.height * k}px`;
+  $("#pv-frame").style.transform = `translate(${(w - tl.width * k) / 2}px, 0) scale(${k})`;
+}
+function playPreviewLoop(on) {
+  preview.playing = on;
+  $("#pv-play").setAttribute("aria-label", on ? "Pause" : "Play");
+  $("#pv-play").innerHTML = on ? PV_PAUSE : PV_PLAY;
+  cancelAnimationFrame(preview.raf);
+  if (!on) return;
+  preview.last = performance.now();
+  const step = (now) => {
+    preview.t += (now - preview.last) / 1000;
+    preview.last = now;
+    if (preview.t >= preview.dur) preview.t = 0;
+    drawPreview();
+    preview.raf = requestAnimationFrame(step);
+  };
+  preview.raf = requestAnimationFrame(step);
+}
+function drawPreview() {
+  preview.win?.__seek?.(preview.t);
+  $("#pv-seek").value = String(preview.t);
+  $("#pv-time").textContent = `${fmtTime(preview.t)} / ${fmtTime(preview.dur)}`;
+}
+function closePreview() {
+  cancelAnimationFrame(preview.raf);
+  preview.on = false;
+  preview.win = null;
+  $("#pv").hidden = true;
+  $("#pv-frame").src = "about:blank";
+  syncPreviewBtn();
+}
+const PV_LABEL = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M5 3.5v9l7-4.5z"/></svg>Preview your changes';
+const PV_PLAY = '<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M5 3.5v9l7-4.5z"/></svg>';
+const PV_PAUSE = '<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><rect x="4" y="3.5" width="3" height="9" rx="1"/><rect x="9" y="3.5" width="3" height="9" rx="1"/></svg>';
+function initPreview() {
+  $("#pv-open").innerHTML = PV_LABEL;
+  $("#pv-open").addEventListener("click", openPreview);
+  $("#pv-close").addEventListener("click", closePreview);
+  $("#pv-play").addEventListener("click", () => playPreviewLoop(!preview.playing));
+  $("#pv-seek").addEventListener("input", (e) => {
+    playPreviewLoop(false);
+    preview.t = Number(e.target.value);
+    drawPreview();
+  });
+  addEventListener("resize", () => preview.on && preview.win && fitPreview({ width: parseFloat($("#pv-frame").style.width), height: parseFloat($("#pv-frame").style.height) }));
+}
+
 async function rerender() {
   if (!current) return;
-  const scenes = $$("#scenes .scene-card:not(.removed)").map((c) => ({ id: c.dataset.id, type: c.dataset.type, headline: $(".f-headline", c).value, voiceover: $(".f-vo", c).value }));
+  const scenes = collectScenes();
+  closePreview();
   const first = lastJob?.status === "review";
   $("#rerender").disabled = true;
   if ($("#approve-big")) $("#approve-big").disabled = true;
   const r = await api(`/api/jobs/${current}/render`, {
     method: "POST",
-    body: JSON.stringify({ scenes, options: { voice: $("#rr-voice").value, voiceFx: $("#rr-fx").value, format: $("#rr-format").value, style: $("#rr-style").value, music: $("#rr-music").value, tone: $("#rr-tone").value, fps: Number($("#rr-fps").value), resolution: $("#rr-resolution").value, quality: $("#rr-quality").value } }),
+    body: JSON.stringify({ scenes, options: collectOptions() }),
   });
   const j = await r.json();
   if (!r.ok) {
@@ -1036,8 +1321,54 @@ async function rerender() {
   $$(".scene-card.dirty").forEach((c) => c.classList.remove("dirty"));
   renderedKey = "";
   $("#player").pause();
+  $("#scenes").dataset.brand = "";
   if (first) askToNotify();
   toast(first ? "Making your video" : "Making a new version with your changes");
+}
+
+// ---------- versions ----------
+// The last few versions are kept; going back makes one current again, script included.
+function renderVersions(job) {
+  const list = job.versions || [];
+  $("#versions").hidden = !(job.status === "done" && list.length > 1);
+  const fmtAt = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  $("#ver-list").innerHTML = list
+    .map((v, i) => `<li><span>Version ${list.length - i}<small>${esc(fmtAt(v.at))} · ${fmtTime(v.duration || 0)}</small></span>${
+      v.v === job.version ? `<span class="ver-now">Showing</span>` : `<button type="button" class="btn sm" data-restore="${v.v}">Go back to this</button>`
+    }</li>`)
+    .join("");
+}
+function initVersions() {
+  const pop = $("#ver-pop"), btn = $("#ver-btn");
+  const close = () => ((pop.hidden = true), btn.setAttribute("aria-expanded", "false"));
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    pop.hidden = !pop.hidden;
+    btn.setAttribute("aria-expanded", String(!pop.hidden));
+  });
+  pop.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const b = e.target.closest("[data-restore]");
+    if (!b || !current) return;
+    if ($$(".scene-card.dirty").length && !confirm("Going back replaces the edits you haven't made into a version yet. Go back anyway?")) return;
+    b.disabled = true;
+    b.textContent = "Going back…";
+    const r = await api(`/api/jobs/${current}/versions/${b.dataset.restore}/restore`, { method: "POST" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      b.disabled = false;
+      b.textContent = "Go back to this";
+      return toast(j.error || "Couldn't go back to that version", true);
+    }
+    close();
+    $$(".scene-card.dirty").forEach((c) => c.classList.remove("dirty"));
+    renderedKey = "";
+    lastJob = null;
+    update(j);
+    toast("Back to the earlier version, with its script");
+  });
+  document.addEventListener("click", close);
+  document.addEventListener("keydown", (e) => e.key === "Escape" && !pop.hidden && (close(), btn.focus()));
 }
 
 // ---------- library ----------
@@ -1133,8 +1464,23 @@ async function loadGallery() {
     }),
   );
   markActive();
+  $("#lib-search-box").hidden = list.length < 6;
+  filterLib();
   clearTimeout(galleryTimer);
   if (list.some((j) => j.status === "running" || j.status === "queued")) galleryTimer = setTimeout(loadGallery, 4000);
+}
+
+// Narrow the list of videos to the ones matching what was typed.
+function filterLib() {
+  const box = $("#lib-search-box");
+  const q = box.hidden ? "" : $("#lib-search").value.trim().toLowerCase();
+  let shown = 0;
+  $$("#gallery .item").forEach((c) => {
+    const hit = !q || c.textContent.toLowerCase().includes(q);
+    c.hidden = !hit;
+    if (hit) shown++;
+  });
+  $("#lib-none").hidden = !q || shown > 0;
 }
 
 let toastTimer = null;

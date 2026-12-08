@@ -43,6 +43,21 @@ export async function inspectTimeline(timeline, assetsDir) {
   }
 }
 
+// Chrome draws a page in tiles, in the background. A frame grabbed before every tile is drawn
+// shows white blocks for that one frame: a flash. These flags make Chrome finish every
+// drawing stage (and decode every image) before it produces a frame, so a grab never sees
+// a half-drawn page.
+const RENDER_ARGS = [
+  "--allow-file-access-from-files", "--disable-web-security", "--font-render-hinting=none",
+  "--run-all-compositor-stages-before-draw", "--disable-checker-imaging",
+  "--disable-new-content-rendering-timeout", "--disable-background-timer-throttling",
+  "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+  "--force-gpu-mem-available-mb=8192", "--force-gpu-mem-discardable-limit-mb=4096",
+];
+
+// Standard video colour labels (see the encoder below).
+export const COLOR_TAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
+
 export async function renderFrames(timeline, assetsDir, outFile, { fps = 30, scale = 1, quality = "high", onProgress = () => {}, workers } = {}) {
   const Q = QUALITY[quality] || QUALITY.high;
   const total = Math.ceil(timeline.duration * fps);
@@ -50,7 +65,7 @@ export async function renderFrames(timeline, assetsDir, outFile, { fps = 30, sca
   const cap = scale >= 1.9 ? 3 : scale > 1.1 ? 4 : 6;
   const n = Math.max(1, Math.min(workers || Math.max(2, Math.floor(os.cpus().length / 2)), cap));
   const per = Math.ceil(total / n);
-  const browser = await chromium.launch({ args: ["--allow-file-access-from-files", "--disable-web-security", "--font-render-hinting=none"] });
+  const browser = await chromium.launch({ args: RENDER_ARGS });
   const segDir = path.join(path.dirname(outFile), "segments");
   await fs.rm(segDir, { recursive: true, force: true });
   await fs.mkdir(segDir, { recursive: true });
@@ -86,8 +101,13 @@ export async function renderFrames(timeline, assetsDir, outFile, { fps = 30, sca
           const ff = spawn("ffmpeg", [
             "-y", "-v", "error",
             "-f", "image2pipe", "-c:v", "mjpeg", "-framerate", String(fps), "-i", "-",
+            // Chrome's frames are full-range JPEGs. Players everywhere (Safari, iPhone, Windows,
+            // and sites that re-encode uploads) expect standard video colour: limited range, BT.709,
+            // labelled as such. Unlabelled full-range video looks washed out or too dark in some of them.
+            "-vf", "scale=in_range=pc:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p",
             "-c:v", "libx264", "-preset", Q.preset, "-crf", String(Q.crf), "-profile:v", "high", "-pix_fmt", "yuv420p",
-            "-x264-params", `keyint=${fps * 2}:min-keyint=${fps}`, "-r", String(fps), seg,
+            ...COLOR_TAGS,
+            "-x264-params", `keyint=${fps * 2}:min-keyint=${fps}:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv`, "-r", String(fps), seg,
           ]);
           let ffErr = "";
           ff.stderr.on("data", (d) => (ffErr += d));

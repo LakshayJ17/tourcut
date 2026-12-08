@@ -11,6 +11,7 @@ import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { gotoAndSettle, dismissOverlays } from "./capture.js";
+import { guardContext } from "./net-guard.js";
 
 const T = 0.6; // transition overlap (must match the compositor)
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
@@ -101,6 +102,7 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
       );
       const outDir = path.join(dir, "live", s.id);
       try {
+        await guardContext(ctx);
         const tab = await ctx.newPage();
         ctx.on("page", (p) => p !== tab && p.close().catch(() => {})); // no pop-ups or new tabs
         const { width: vw, height: vh } = tab.viewportSize();

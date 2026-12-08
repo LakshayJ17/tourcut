@@ -4,26 +4,35 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Admin · Tourcut</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%2316130f'/><circle cx='16' cy='16' r='6' fill='%23e8461e'/></svg>">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/js/theme.js"></script>
   <link rel="stylesheet" href="/css/base.css">
   <link rel="stylesheet" href="/css/dashboard.css">
   <link rel="stylesheet" href="/css/admin.css">
 </head>
-<body>
+<body class="ui-geist">
   <header class="top sticky">
-    <a class="wordmark" href="/admin">Tourcut<small>Admin</small></a>
-    <nav>
-      <a href="/app">Studio</a>
+    <div class="top-l">
+      <a class="wordmark" href="/admin">Tourcut</a>
+      <nav aria-label="Main">
+        <a href="/app">Studio</a>
+        <a href="/dashboard" class="hide-sm">Dashboard</a>
+        <a href="/admin" class="on">Admin</a>
+      </nav>
+    </div>
+    <div class="top-r">
+      <button type="button" class="theme-btn" data-theme-toggle aria-label="Switch between light and dark" title="Light or dark"><svg class="when-light" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M16.5 11.6A7 7 0 0 1 8.4 3.5a6.5 6.5 0 1 0 8.1 8.1z"/></svg><svg class="when-dark" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3L6 14M14 6l1.3-1.3"/></svg></button>
       <div class="menu" id="user-menu">
-        <button type="button" id="menu-btn" aria-haspopup="true"><span class="avatar" id="menu-avatar">·</span><span id="menu-email" class="hide-sm"></span><span class="caret">▾</span></button>
+        <button type="button" id="menu-btn" aria-haspopup="true" aria-label="Your account"><span class="avatar" id="menu-avatar">·</span><span id="menu-email" class="sr"></span><span class="caret" aria-hidden="true">▾</span></button>
         <div class="menu-pop" id="menu-pop" hidden>
           <div class="who"><b id="pop-email"></b><span class="role-tag admin">admin</span></div>
           <a href="/app">Studio</a>
+          <a href="/dashboard">Dashboard</a>
           <a href="/">About Tourcut</a>
           <button type="button" id="logout">Log out</button>
         </div>
       </div>
-    </nav>
+    </div>
   </header>
 
   <div class="admin-shell">

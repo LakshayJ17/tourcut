@@ -9,6 +9,38 @@ function nextUrl() {
   const n = new URLSearchParams(location.search).get("next") || "";
   return n.startsWith("/") && !n.startsWith("//") && !n.startsWith("/\\") ? n : "/app";
 }
+// Sent back here after a Google sign-in that didn't work: say why, once.
+const GOOGLE_ERRORS = {
+  google_unavailable: "Google sign-in isn't available right now. Use your email and password instead.",
+  google_cancelled: "Google sign-in was cancelled.",
+  google_failed: "We couldn't sign you in with Google. Please try again.",
+  google_unverified: "That Google account's email isn't verified.",
+  account_disabled: "This account has been turned off. Ask your Tourcut admin.",
+  signups_closed: "New sign-ups are closed right now.",
+};
+{
+  const p = new URLSearchParams(location.search);
+  const code = p.get("error");
+  if (code) {
+    if (GOOGLE_ERRORS[code] && err) fail(GOOGLE_ERRORS[code]);
+    p.delete("error");
+    const rest = p.toString();
+    history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : ""));
+  }
+}
+// Show the Google button only when Google sign-in is set up.
+fetch("/api/auth/state")
+  .then((r) => r.json())
+  .then((s) => {
+    if (!s.google) return;
+    const next = new URLSearchParams(location.search).has("next") ? `?next=${encodeURIComponent(nextUrl())}` : "";
+    document.querySelectorAll("[data-google]").forEach((a) => {
+      a.href = `/auth/google${next}`;
+      a.hidden = false;
+    });
+  })
+  .catch(() => {});
+
 // Keep ?next= when switching between the two pages.
 const qs = location.search;
 if (qs) document.querySelectorAll('a[href="/login"], a[href="/signup"]').forEach((a) => (a.href += qs));

@@ -4,21 +4,27 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Studio · Tourcut</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%2316130f'/><circle cx='16' cy='16' r='6' fill='%23e8461e'/></svg>">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/js/theme.js"></script>
   <link rel="stylesheet" href="/css/base.css">
   <link rel="stylesheet" href="/app.css">
 </head>
-<body>
+<body class="ui-geist">
   <header class="top sticky">
-    <a class="wordmark" href="/app">Tourcut<small>Studio</small></a>
-    <nav>
-      <button type="button" class="btn sm show-sm" id="lib-toggle" aria-controls="library" aria-expanded="false">My videos</button>
-      <a href="/dashboard" class="hide-sm">Dashboard</a>
+    <div class="top-l">
+      <button type="button" class="icon-btn show-sm" id="lib-toggle" aria-controls="library" aria-expanded="false" aria-label="My videos" title="My videos"><svg viewBox="0 0 20 20" width="19" height="19" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg></button>
+      <a class="wordmark" href="/app">Tourcut</a>
+      <nav class="hide-sm" aria-label="Main">
+        <a href="/app" class="on">Studio</a>
+        <a href="/dashboard">Dashboard</a>
+        <a href="/admin" id="admin-link" hidden>Admin</a>
+      </nav>
+    </div>
+    <div class="top-r">
       <span class="usage hide-sm" id="usage"></span>
       <a id="writer-pill" class="writer-status" title="Script writer"><i></i><span id="writer-pill-text">Checking writer</span></a>
-      <a href="/admin" id="admin-link" class="hide-sm" hidden>Admin</a>
       <div class="menu" id="user-menu">
-        <button type="button" id="menu-btn" aria-haspopup="true"><span class="avatar" id="menu-avatar">·</span><span id="menu-email" class="hide-sm"></span><span class="caret">▾</span></button>
+        <button type="button" id="menu-btn" aria-haspopup="true" aria-label="Your account"><span class="avatar" id="menu-avatar">·</span><span id="menu-email" class="sr"></span><span class="caret" aria-hidden="true">▾</span></button>
         <div class="menu-pop" id="menu-pop" hidden>
           <div class="who"><b id="pop-email"></b><span class="role-tag" id="pop-role"></span></div>
           <a href="/dashboard">Dashboard</a>
@@ -26,19 +32,23 @@
           <button type="button" id="open-account">Account</button>
           <button type="button" id="open-feedback">Send feedback</button>
           <a href="/admin" id="pop-admin" hidden>Admin dashboard</a>
+          <hr>
+          <button type="button" data-theme-toggle><span class="when-light">Dark mode</span><span class="when-dark">Light mode</span></button>
           <a href="/">About Tourcut</a>
           <button type="button" id="logout">Log out</button>
         </div>
       </div>
-    </nav>
+    </div>
   </header>
 
   <div class="shell">
     <aside class="side" id="library" aria-label="My videos">
-      <a class="item new-item" href="/app" id="new-video"><span class="it-thumb" aria-hidden="true">+</span><span class="it-text"><b>New video</b><small>Start from a link</small></span></a>
-      <div class="side-head"><span class="label">My videos</span><span class="label" id="lib-count"></span></div>
+      <a class="btn ink new-video" href="/app" id="new-video"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>New video</a>
+      <label class="lib-search" id="lib-search-box" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input type="search" id="lib-search" placeholder="Search your videos" aria-label="Search your videos" autocomplete="off"></label>
+      <div class="side-head"><span class="label">My videos</span><span class="lib-count" id="lib-count"></span></div>
       <nav id="gallery" class="side-list"></nav>
-      <p id="empty" class="side-empty" hidden>Your videos will appear here.</p>
+      <p id="lib-none" class="side-empty" hidden>No videos match that search.</p>
+      <p id="empty" class="side-empty" hidden>Your videos will appear here once you make one.</p>
       <div class="lib-storage" id="lib-storage" hidden><span id="lib-storage-text"></span><span class="lib-meter"><i id="lib-storage-bar"></i></span></div>
     </aside>
     <div class="side-bg" id="side-bg" hidden></div>
@@ -46,25 +56,27 @@
     <main class="work">
     <section class="intro" id="create">
       <div class="intro-text">
-        <p class="label">Website → film</p>
-        <h1>Give it a link. It makes the <em>film</em>.</h1>
-        <p class="lede">Tourcut reads your site, writes the script, records the voiceover and cuts real footage into a finished video. Ready in minutes, with every scene yours to edit.</p>
+        <h1>New video</h1>
+        <p class="lede">Paste your website's address. Your video is ready in about 15 minutes.</p>
       </div>
 
-      <form id="create-form" class="slate" autocomplete="off">
-        <label class="label" for="url">Website</label>
-        <div class="url-row">
-          <input id="url" type="text" inputmode="url" placeholder="yourproduct.com" spellcheck="false" required>
-          <button id="go" class="btn ink" type="submit">Make the video <span class="arrow">→</span></button>
-        </div>
-        <div class="slate-foot">
-          <label class="check" for="review"><input type="checkbox" id="review"> <span>Show me the script before the video is made</span></label>
-          <p class="slate-sum mono" id="summary"></p>
+      <form id="create-form" class="create-form" autocomplete="off">
+        <div class="composer">
+          <label class="sr" for="url">Website</label>
+          <div class="url-row">
+            <span class="url-ico" aria-hidden="true"><svg viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.5 3.5 0 0 0-5-5L10 5"/><path d="M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.5 3.5 0 0 0 5 5l1-1"/></svg></span>
+            <input id="url" type="text" inputmode="url" placeholder="yourproduct.com" spellcheck="false" required>
+            <button id="go" class="btn tally lg" type="submit">Make the video <span class="arrow">→</span></button>
+          </div>
+          <div class="composer-foot">
+            <label class="check" for="review"><input type="checkbox" id="review"> <span>Show me the script before the video is made</span></label>
+            <p class="composer-sum" id="summary"></p>
+          </div>
         </div>
         <p id="form-error" class="error" hidden></p>
 
         <div class="presets" role="group" aria-labelledby="presets-label">
-          <p class="label" id="presets-label">Start from</p>
+          <p class="group-title" id="presets-label">Start from</p>
           <div class="preset-tiles" id="presets">
             <button type="button" class="preset" data-preset="launch"><b>Launch</b><span>45 s · bold and fast</span></button>
             <button type="button" class="preset" data-preset="explainer"><b>Explainer</b><span>90 s · calm walkthrough</span></button>
@@ -74,123 +86,113 @@
         </div>
 
         <div class="sheet">
-          <div class="row" id="row-direct">
-            <div class="row-label"><span class="no"></span>Direction</div>
-            <div class="script-opts">
-              <div class="seg" data-name="aiDirect">
-                <button type="button" data-v="true">Let AI choose</button><button type="button" data-v="false">I'll choose</button>
-              </div>
-              <p class="hint" id="direct-hint"></p>
-            </div>
-          </div>
-          <p class="yours-divider"><span>Your settings</span></p>
-
-          <div class="row">
-            <div class="row-label"><span class="no"></span>Length</div>
-            <div class="seg" data-name="length">
-              <button type="button" data-v="30">30 s</button><button type="button" data-v="45">45 s</button><button type="button" data-v="60">60 s</button><button type="button" data-v="90">90 s</button>
-            </div>
-          </div>
-
-          <div class="row ai-row">
-            <div class="row-label"><span class="no"></span>Tone</div>
-            <div class="seg" data-name="tone" id="tone-seg"></div>
-          </div>
-
-          <div class="row">
-            <div class="row-label"><span class="no"></span>Format</div>
-            <div class="tiles" data-name="format">
-              <button type="button" class="tile" data-v="16:9"><i class="ar a169"></i><b>16:9</b><span>YouTube, site</span></button>
-              <button type="button" class="tile" data-v="9:16"><i class="ar a916"></i><b>9:16</b><span>Reels, Shorts</span></button>
-              <button type="button" class="tile" data-v="1:1"><i class="ar a11"></i><b>1:1</b><span>Feeds</span></button>
-            </div>
-          </div>
-
-          <div class="row ai-row">
-            <div class="row-label"><span class="no"></span>Voice</div>
-            <div class="voice-block">
-              <div class="voice-filter seg" id="voice-filter">
-                <button type="button" data-v="Tourcut Originals">Originals</button>
-                <button type="button" data-v="Kokoro">Neural</button>
-                <button type="button" data-v="macOS voices">Mac</button>
-                <button type="button" data-v="mix">Blend your own</button>
-              </div>
-              <div class="voice-grid" id="voice-grid"></div>
-              <div class="mixer" id="mixer" hidden>
-                <p class="hint">Blend two voices into a new one that nobody else has.</p>
-                <div class="mix-row">
-                  <select id="mix-a"></select>
-                  <input id="mix-pct" type="range" min="10" max="90" step="5" value="50">
-                  <select id="mix-b"></select>
+          <p class="group-title">Basics</p>
+          <div class="group">
+            <div class="row" id="row-direct">
+              <div class="row-label">Direction</div>
+              <div class="script-opts">
+                <div class="seg" data-name="aiDirect">
+                  <button type="button" data-v="true">Let AI choose</button><button type="button" data-v="false">I'll choose</button>
                 </div>
-                <div class="mix-foot"><span id="mix-label" class="mono"></span>
-                  <button type="button" class="btn" id="mix-play">Listen</button>
-                  <button type="button" class="btn ink" id="mix-use">Use this voice</button>
+                <p class="hint" id="direct-hint"></p>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-label">Length</div>
+              <div class="seg" data-name="length">
+                <button type="button" data-v="30">30 s</button><button type="button" data-v="45">45 s</button><button type="button" data-v="60">60 s</button><button type="button" data-v="90">90 s</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-label">Format</div>
+              <div class="tiles" data-name="format">
+                <button type="button" class="tile" data-v="16:9"><i class="ar a169"></i><b>16:9</b><span>YouTube, site</span></button>
+                <button type="button" class="tile" data-v="9:16"><i class="ar a916"></i><b>9:16</b><span>Reels, Shorts</span></button>
+                <button type="button" class="tile" data-v="1:1"><i class="ar a11"></i><b>1:1</b><span>Feeds</span></button>
+              </div>
+            </div>
+          </div>
+
+          <p class="group-title ai-hide">Tone, voice and music</p>
+          <div class="group ai-hide">
+            <div class="row ai-row">
+              <div class="row-label">Tone</div>
+              <div class="seg" data-name="tone" id="tone-seg"></div>
+            </div>
+
+            <div class="row ai-row">
+              <div class="row-label">Voice</div>
+              <div class="voice-block">
+                <div class="voice-filter seg" id="voice-filter">
+                  <button type="button" data-v="Tourcut Originals">Originals</button>
+                  <button type="button" data-v="Kokoro">Neural</button>
+                  <button type="button" data-v="macOS voices">Mac</button>
+                </div>
+                <div class="voice-grid" id="voice-grid"></div>
+              </div>
+            </div>
+
+            <div class="row ai-row">
+              <div class="row-label">Voice style</div>
+              <div class="treat">
+                <div class="seg" id="fx-chips"></div>
+                <div class="sliders">
+                  <label>Pace <span class="mono" id="speed-val">1.00×</span><input id="speed" type="range" min="0.85" max="1.15" step="0.01" value="1"></label>
+                  <button type="button" class="btn sm" id="preview-current">Listen to <span id="current-voice-name">voice</span></button>
                 </div>
               </div>
             </div>
+
+            <div class="row ai-row">
+              <div class="row-label">Music</div>
+              <div class="tiles" id="music-tiles"></div>
+            </div>
           </div>
 
-          <div class="row ai-row">
-            <div class="row-label"><span class="no"></span>Voice style</div>
-            <div class="treat">
-              <div class="seg" id="fx-chips"></div>
-              <div class="sliders">
-                <label>Pitch <span class="mono" id="pitch-val">0</span><input id="pitch" type="range" min="-4" max="4" step="1" value="0"></label>
-                <label>Pace <span class="mono" id="speed-val">1.00×</span><input id="speed" type="range" min="0.85" max="1.15" step="0.01" value="1"></label>
-                <button type="button" class="btn" id="preview-current">Listen to <span id="current-voice-name">voice</span></button>
+          <p class="group-title ai-hide">Look</p>
+          <div class="group ai-hide">
+            <div class="row ai-row">
+              <div class="row-label">Editing</div>
+              <div class="tiles" data-name="style">
+                <button type="button" class="tile wide" data-v="dynamic"><b>Dynamic</b><span>Punch-in zooms, whip pans, motion blur, light leaks</span></button>
+                <button type="button" class="tile wide" data-v="smooth"><b>Smooth</b><span>Slow pushes and quiet cross-fades</span></button>
+              </div>
+            </div>
+
+            <div class="row ai-row">
+              <div class="row-label">Captions</div>
+              <div class="tiles" data-name="captionStyle">
+                <button type="button" class="tile cap" data-v="karaoke"><i class="capdemo k">one <u>word</u></i><b>Word by word</b></button>
+                <button type="button" class="tile cap" data-v="bold"><i class="capdemo b">BIG WORDS</i><b>Bold</b></button>
+                <button type="button" class="tile cap" data-v="pill"><i class="capdemo p">Plain subtitles</i><b>Subtitles</b></button>
+                <button type="button" class="tile cap" data-v="off"><i class="capdemo o">none</i><b>Off</b></button>
               </div>
             </div>
           </div>
 
-          <div class="row ai-row">
-            <div class="row-label"><span class="no"></span>Editing</div>
-            <div class="tiles" data-name="style">
-              <button type="button" class="tile wide" data-v="dynamic"><b>Dynamic</b><span>Punch-in zooms, whip pans, motion blur, light leaks</span></button>
-              <button type="button" class="tile wide" data-v="smooth"><b>Smooth</b><span>Slow pushes and quiet cross-fades</span></button>
-            </div>
-          </div>
-
-          <div class="row ai-row">
-            <div class="row-label"><span class="no"></span>Captions</div>
-            <div class="tiles" data-name="captionStyle">
-              <button type="button" class="tile cap" data-v="karaoke"><i class="capdemo k">one <u>word</u></i><b>Word by word</b></button>
-              <button type="button" class="tile cap" data-v="bold"><i class="capdemo b">BIG WORDS</i><b>Bold</b></button>
-              <button type="button" class="tile cap" data-v="pill"><i class="capdemo p">Plain subtitles</i><b>Subtitles</b></button>
-              <button type="button" class="tile cap" data-v="off"><i class="capdemo o">none</i><b>Off</b></button>
-            </div>
-          </div>
-
-          <div class="row ai-row">
-            <div class="row-label"><span class="no"></span>Music</div>
-            <div class="tiles" id="music-tiles"></div>
-          </div>
-
-          <details class="more-opts" id="more-opts">
-            <summary><span>More options</span><small>Sound effects, live footage, quality, script notes</small></summary>
+          <details class="group more-opts" id="more-opts">
+            <summary><span>More options</span><small>Sound effects, sharpness, script notes</small></summary>
           <div class="row">
-            <div class="row-label"><span class="no"></span>Extras</div>
+            <div class="row-label">Extras</div>
             <div class="extras">
               <label class="ex">Sound effects <span class="seg sm" data-name="sfx"><button type="button" data-v="true">On</button><button type="button" data-v="false">Off</button></span></label>
-              <label class="ex">Live footage <span class="seg sm" data-name="live"><button type="button" data-v="true">On</button><button type="button" data-v="false">Off</button></span></label>
-              <p class="hint">Live footage films your site in motion, with its animations and hover effects, for a more natural feel.</p>
             </div>
           </div>
 
           <div class="row">
-            <div class="row-label"><span class="no"></span>Export</div>
+            <div class="row-label">Export</div>
             <div class="export-opts">
-              <div class="ex-line"><span class="label ex-k">Motion</span><span class="seg sm" data-name="fps"><button type="button" data-v="24">Film</button><button type="button" data-v="30">Standard</button><button type="button" data-v="60">Extra smooth</button></span></div>
-              <div class="ex-line"><span class="label ex-k">Sharpness</span><span class="seg sm" data-name="resolution"><button type="button" data-v="720">720p</button><button type="button" data-v="1080">1080p</button><button type="button" data-v="1440">1440p</button><button type="button" data-v="2160">4K</button></span></div>
-              <div class="ex-line"><span class="label ex-k">Quality</span><span class="seg sm" data-name="quality"><button type="button" data-v="standard">Standard</button><button type="button" data-v="high">High</button><button type="button" data-v="max">Max</button></span></div>
+              <div class="ex-line"><span class="label ex-k">Sharpness</span><span class="seg sm" data-name="resolution"><button type="button" data-v="1080">1080p</button><button type="button" data-v="2160">4K</button></span></div>
               <p class="hint" id="export-hint"></p>
             </div>
           </div>
 
           <div class="row">
-            <div class="row-label"><span class="no"></span>Script</div>
+            <div class="row-label">Script</div>
             <div class="script-opts">
-              <select id="writer"></select>
+              <select id="writer" aria-label="Script writer"></select>
               <p class="hint" id="writer-hint"></p>
               <textarea id="notes" rows="2" placeholder="Anything the video should say? (optional) For example: aim it at freelance writers, mention that it's free."></textarea>
             </div>
@@ -198,6 +200,12 @@
           </details>
         </div>
       </form>
+
+      <!-- Follows you down the settings so the button is always in reach. -->
+      <div class="makebar" id="makebar" aria-hidden="true">
+        <p class="makebar-sum" id="summary2"></p>
+        <button id="go2" class="btn tally" type="submit" form="create-form" tabindex="-1">Make the video <span class="arrow">→</span></button>
+      </div>
     </section>
 
     <section id="studio" class="studio" hidden>
@@ -205,26 +213,23 @@
         <div class="studio-title">
           <img id="st-icon" alt="">
           <div>
-            <p class="label" id="st-domain"></p>
+            <p class="st-domain" id="st-domain"></p>
             <h2 id="st-title"></h2>
           </div>
         </div>
         <div class="studio-actions">
-          <span class="label" id="st-writer" hidden></span>
-          <div class="menu dl-menu" id="download" hidden>
-            <button type="button" class="btn ink" id="dl-btn" aria-haspopup="true">Download <span class="caret">▾</span></button>
-            <div class="menu-pop" id="dl-pop" hidden>
-              <button type="button" data-kind="mp4">Video (MP4)<small>Best quality. Plays everywhere.</small></button>
-              <button type="button" data-kind="hevc">Smaller video file<small>Same quality, half the size.</small></button>
-              <button type="button" data-kind="webm">Video for websites<small>Light file for embedding on a page.</small></button>
-              <button type="button" data-kind="gif">GIF preview<small>First 10 seconds, 720p.</small></button>
-              <button type="button" data-kind="audio">Audio only (M4A)<small>Voice and music.</small></button>
-              <button type="button" data-kind="srt">Subtitles<small>For YouTube, LinkedIn and video editors.</small></button>
-              <button type="button" data-kind="vtt">Subtitles for web players<small>For your own site's video player.</small></button>
+          <span class="tag" id="st-writer" hidden></span>
+          <button type="button" class="btn ghost sm" id="video-feedback" title="Tell us about this video">Feedback</button>
+          <button type="button" class="btn ghost icon-only" id="delete-video" title="Delete this video" aria-label="Delete this video"></button>
+          <div class="menu ver-menu" id="versions" hidden>
+            <button type="button" class="btn" id="ver-btn" aria-haspopup="true" aria-expanded="false"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M2.5 2.5v2.6h2.6"/><path d="M8 5v3l2 1.5"/></svg>Versions</button>
+            <div class="menu-pop ver-pop" id="ver-pop" hidden>
+              <p class="ver-head"><b>Versions</b><small>The last three are kept. Going back also brings back that version's script and settings.</small></p>
+              <ul class="ver-list" id="ver-list"></ul>
             </div>
           </div>
           <div class="menu share-menu" id="share" hidden>
-            <button type="button" class="btn" id="share-btn" aria-haspopup="true">Share <span class="caret">▾</span></button>
+            <button type="button" class="btn" id="share-btn" aria-haspopup="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 10V2.5m0 0L5.2 5.3M8 2.5l2.8 2.8M3.5 8.5v4.5h9V8.5"/></svg>Share</button>
             <div class="menu-pop share-pop" id="share-pop" hidden>
               <div class="share-head">
                 <div><b>Share this video</b><small>Anyone with the link can watch. The rest of your account stays private.</small></div>
@@ -232,14 +237,21 @@
               </div>
               <p class="small muted" id="share-off-note">Sharing is off. Turn it on to get a link.</p>
               <div id="share-links" hidden>
-                <div class="share-field"><span class="label">Link</span><div class="row"><input id="share-url" readonly aria-label="Share link"><button type="button" class="btn sm" data-copy="share-url">Copy</button><a class="btn sm" id="share-open" href="#" target="_blank" rel="noopener">Open</a></div></div>
-                <div class="share-field"><span class="label">Embed on a website</span><div class="row"><input id="share-embed" readonly aria-label="Embed code"><button type="button" class="btn sm" data-copy="share-embed">Copy</button></div></div>
+                <div class="share-field"><span class="label">Link</span><div class="share-row"><input id="share-url" readonly aria-label="Share link"><button type="button" class="btn sm" data-copy="share-url">Copy</button><a class="btn sm" id="share-open" href="#" target="_blank" rel="noopener">Open</a></div></div>
+                <div class="share-field"><span class="label">Embed on a website</span><div class="share-row"><input id="share-embed" readonly aria-label="Embed code"><button type="button" class="btn sm" data-copy="share-embed">Copy</button></div></div>
                 <p class="small muted">Turn sharing off and the link stops working.</p>
               </div>
             </div>
           </div>
-          <button type="button" class="btn sm" id="video-feedback" title="Tell us about this video">Feedback</button>
-          <button type="button" class="btn icon-only" id="delete-video" title="Delete this video" aria-label="Delete this video"></button>
+          <div class="menu dl-menu" id="download" hidden>
+            <button type="button" class="btn ink" id="dl-btn" aria-haspopup="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5V10m0 0L5.2 7.2M8 10l2.8-2.8M3.5 13h9"/></svg>Download <span class="caret" aria-hidden="true">▾</span></button>
+            <div class="menu-pop" id="dl-pop" hidden>
+              <button type="button" data-kind="mp4">Video (MP4)<small>Best quality. Plays everywhere.</small></button>
+              <button type="button" data-kind="gif">GIF preview<small>First 10 seconds, 720p.</small></button>
+              <button type="button" data-kind="audio">Audio only (M4A)<small>Voice and music.</small></button>
+              <button type="button" data-kind="srt">Subtitles (SRT)<small>For YouTube, LinkedIn and video editors.</small></button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -247,18 +259,29 @@
         <div class="stage-col">
           <div class="player" id="player-wrap">
             <video id="player" controls playsinline hidden></video>
+            <div class="pv" id="pv" hidden>
+              <div class="pv-stage" id="pv-stage"><iframe id="pv-frame" title="Preview of your changes" tabindex="-1" aria-hidden="true"></iframe></div>
+              <div class="pv-bar">
+                <button type="button" class="pv-btn" id="pv-play" aria-label="Pause"></button>
+                <input type="range" id="pv-seek" min="0" max="1" step="0.01" value="0" aria-label="Preview position">
+                <span class="pv-time mono" id="pv-time">0:00</span>
+                <span class="pv-tag">Preview · no sound</span>
+                <button type="button" class="btn sm" id="pv-close">Back to the video</button>
+              </div>
+            </div>
+            <button type="button" class="btn ink sm pv-open" id="pv-open" hidden></button>
             <div id="working" class="working">
               <div class="shots" id="shots"></div>
               <div class="working-inner">
-                <div class="tc-row"><div class="tc mono" id="pct">0%</div><div class="eta mono" id="eta"></div></div>
+                <div class="tc-row"><div class="tc" id="pct">0%</div><div class="eta" id="eta"></div></div>
                 <div class="meter"><span id="bar"></span></div>
-                <div class="log mono" id="log">Starting</div>
+                <div class="log" id="log">Starting</div>
                 <p class="bg-note" id="bg-note" hidden>This keeps going on its own. Make another video or leave the page; it will be waiting in My videos.</p>
               </div>
             </div>
           </div>
           <div class="timeline" id="timeline" hidden></div>
-          <ol class="steps mono" id="steps">
+          <ol class="steps" id="steps">
             <li data-s="capture">Visit</li>
             <li data-s="script">Script</li>
             <li data-s="voice">Voice</li>
@@ -280,6 +303,23 @@
           <div class="pane" id="pane-style" role="tabpanel" aria-labelledby="tab-style" hidden>
             <div class="direction" id="st-direction" hidden></div>
             <p class="hint style-note" id="style-note">Changes here are used when you make the video.</p>
+            <section class="brand-kit" aria-labelledby="bk-title">
+              <h3 id="bk-title">Brand</h3>
+              <div class="bk-row">
+                <div class="bk-logo"><img id="bk-logo-img" alt="Logo used in this video"><span id="bk-logo-none">No logo</span></div>
+                <div class="bk-logo-acts">
+                  <label class="btn sm" for="bk-logo-file">Upload logo</label>
+                  <input type="file" id="bk-logo-file" accept="image/png,image/jpeg,image/webp" hidden>
+                  <button type="button" class="btn sm ghost" id="bk-logo-reset" hidden>Use the site's logo</button>
+                  <small class="muted">PNG, JPEG or WebP, under 1 MB</small>
+                </div>
+              </div>
+              <div class="bk-fields">
+                <label class="field"><span class="label">Brand name</span><input id="bk-name" maxlength="40" autocomplete="off"></label>
+                <label class="field"><span class="label">Accent colour</span><span class="bk-color"><input type="color" id="bk-accent" aria-label="Accent colour"><input id="bk-accent-hex" maxlength="7" spellcheck="false" aria-label="Accent colour code"></span></label>
+              </div>
+              <label class="check bk-fornew"><input type="checkbox" id="bk-fornew"> <span>Use this colour and logo for my new videos</span></label>
+            </section>
             <div class="style-fields">
               <label class="field"><span class="label">Voice</span><select id="rr-voice"></select></label>
               <label class="field"><span class="label">Voice style</span><select id="rr-fx"></select></label>
@@ -287,9 +327,10 @@
               <label class="field"><span class="label">Music</span><select id="rr-music"></select></label>
               <label class="field"><span class="label">Editing</span><select id="rr-style"><option value="dynamic">Dynamic</option><option value="smooth">Smooth</option></select></label>
               <label class="field"><span class="label">Format</span><select id="rr-format"><option value="16:9">16:9 · YouTube, site</option><option value="9:16">9:16 · Reels, Shorts</option><option value="1:1">1:1 · Feeds</option></select></label>
-              <label class="field"><span class="label">Motion</span><select id="rr-fps"><option value="24">Film</option><option value="30">Standard</option><option value="60">Extra smooth</option></select></label>
-              <label class="field"><span class="label">Sharpness</span><select id="rr-resolution"><option value="720">720p</option><option value="1080">1080p</option><option value="1440">1440p</option><option value="2160">4K</option></select></label>
-              <label class="field"><span class="label">Quality</span><select id="rr-quality"><option value="standard">Standard</option><option value="high">High</option><option value="max">Max</option></select></label>
+              <label class="field"><span class="label">Voice pace</span><select id="rr-speed"><option value="0.9">Slower</option><option value="1">Normal</option><option value="1.1">Faster</option></select></label>
+              <label class="field"><span class="label">Captions</span><select id="rr-captions"><option value="karaoke">Word by word</option><option value="bold">Bold</option><option value="pill">Subtitles</option><option value="off">Off</option></select></label>
+              <label class="field"><span class="label">Sound effects</span><select id="rr-sfx"><option value="true">On</option><option value="false">Off</option></select></label>
+              <label class="field"><span class="label">Sharpness</span><select id="rr-resolution"><option value="1080">1080p</option><option value="2160">4K</option></select></label>
             </div>
           </div>
           <div class="panel-foot" id="rerender-box" hidden>
@@ -303,7 +344,7 @@
 
   <div class="drawer-bg" id="drawer-bg" hidden></div>
   <aside class="drawer" id="drawer" aria-hidden="true">
-    <div class="drawer-head"><h3>Account</h3><button class="btn" id="close-settings">Close</button></div>
+    <div class="drawer-head"><h3>Account</h3><button class="btn sm" id="close-settings">Close</button></div>
     <p class="muted small">Signed in as <b id="acct-email"></b>. <span id="acct-usage"></span></p>
     <section>
       <h4>Change password</h4>
@@ -322,7 +363,7 @@
   </aside>
 
   <aside class="drawer" id="keys-drawer" aria-hidden="true">
-    <div class="drawer-head"><h3>AI keys</h3><button class="btn" data-close>Close</button></div>
+    <div class="drawer-head"><h3>AI keys</h3><button class="btn sm" data-close>Close</button></div>
     <p class="small">With your own free key, an AI writes the script and directs the video (tone, voice, music, editing). Without one, Tourcut uses its basic built-in writer.</p>
     <label class="use-keys"><span><b>Use my AI keys</b><small class="muted" id="use-keys-note"></small></span><span class="seg sm" id="use-keys"><button type="button" data-v="true">On</button><button type="button" data-v="false">Off</button></span></label>
     <div class="prov" id="prov-gemini">
@@ -341,7 +382,7 @@
   </aside>
 
   <aside class="drawer" id="feedback-drawer" aria-hidden="true">
-    <div class="drawer-head"><h3>Feedback</h3><button class="btn" data-close>Close</button></div>
+    <div class="drawer-head"><h3>Feedback</h3><button class="btn sm" data-close>Close</button></div>
     <p class="small">Found something off, or have an idea? Tell us. Screenshots help a lot.</p>
     <form id="fb-form" class="fb-form">
       <div class="field"><span class="label">What's it about?</span>

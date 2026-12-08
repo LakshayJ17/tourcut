@@ -1,14 +1,42 @@
+# dependencies
 node_modules/
-output/
-.env
-.DS_Store
+
+# private: accounts, encrypted keys, feedback, settings, secrets (never commit)
 data/
-# accounts, keys, feedback, settings (private: never commit)
+.env
 .env.*
 !.env.example
-# unused older landing demo
-public/landing/old/
-# music tracks added locally
+
+# generated videos and their working files
+output/
+
+# music tracks added locally (only the README is shared)
 music/*
 !music/README.txt
+
+# private owner notes
+PROJECT_NOTES.md
+
+# videos are never committed (the landing demo is uploaded with the server's files)
+*.mp4
+*.m4v
+*.mov
+*.webm
+*.mkv
+*.avi
+*.gif
+
+# design kit working state and local screenshots
+.taste-skill/
+shots/
+
+# logs
 *.log
+npm-debug.log*
+
+# editor and OS clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

@@ -3,6 +3,7 @@
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { guardContext } from "./net-guard.js";
 
 const DESKTOP = { width: 1440, height: 900 };
 const MAX_DESKTOP_HEIGHT = 7000; // css px (x2 DSF = 14000px image, under Chromium's 16384 limit)
@@ -18,6 +19,7 @@ export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, o
       locale: "en-US",
       colorScheme: "light",
     });
+    await guardContext(desktop);
     const page = await desktop.newPage();
 
     log("Visiting your website");
@@ -68,6 +70,7 @@ export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, o
       log("Checking how it looks on a phone");
       const iphone = devices["iPhone 13"];
       const mctx = await browser.newContext({ ...iphone, deviceScaleFactor: 3, locale: "en-US" });
+      await guardContext(mctx);
       const mpage = await mctx.newPage();
       await gotoAndSettle(mpage, home.url);
       await dismissOverlays(mpage);
@@ -326,7 +329,11 @@ function extractPageInfo() {
         // Only items really on the page: not scrolled off the side (carousels, marquees),
         // and big enough to show something as a card.
         const pageW = document.documentElement.clientWidth || innerWidth;
-        const onPage = g.filter((k) => { const b = boxOf(k); return b.w > 110 && b.h >= 90 && b.w < 1000 && b.h < 900 && b.x >= 0 && b.x + b.w <= pageW + 2; });
+        // and standing alone: a card that sits on top of (or under) another one of its group
+        // can't be cut out without taking a slice of the neighbour with it.
+        const all = g.map((k) => ({ k, b: boxOf(k) }));
+        const hit = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 4 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 4;
+        const onPage = all.filter(({ k, b }) => b.w > 110 && b.h >= 90 && b.w < 1000 && b.h < 900 && b.x >= 0 && b.x + b.w <= pageW + 2 && !all.some((o) => o.k !== k && hit(b, o.b))).map(({ k }) => k);
         const boxes = onPage.map(boxOf);
         if (boxes.length < 3) continue;
         const linked = g.filter((k) => k.matches("a[href]") || k.querySelector("a[href]")).length;

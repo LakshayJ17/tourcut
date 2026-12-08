@@ -52,9 +52,10 @@ export function planShots(capture, opts = {}) {
   chosen.forEach((c, i0) => {
     const i = i0 + variant;
     const s = c.sec;
-    const items = s.items || [];
+    const cards = cardItems(s, c.page.width, c.page.height).length >= 3;
     let type;
-    if (s.kind === "feed" || (items.length >= 3 && style === "dynamic" && i % 3 === 2)) type = "montage";
+    if (cards && (s.kind === "feed" || (style === "dynamic" && i % 3 === 2))) type = "montage";
+    else if (s.kind === "feed") type = "browser"; // a feed with nothing that can stand alone as a card is scrolled through instead
     else if (vertical) type = i % 2 ? "browser" : "focus";
     else if (i % 3 === 0) type = "focus";
     else if (cleanBullets(s).length >= 2) type = "split";
@@ -72,6 +73,16 @@ export function planShots(capture, opts = {}) {
   if (variant === 1 && slots[1]?.purpose === "overview") [slots[0], slots[1]] = [slots[1], slots[0]]; // cold open
   slots.push({ purpose: "cta", type: "outro", page: home.id, section: 0 });
   return slots;
+}
+
+// Item cards that can be cut out of the page and shown on their own: fully on the page,
+// big enough to read, and not touching any other item of their group. Sites that stack
+// their cards on top of each other (collages) would give cut-outs holding slices of the
+// neighbours, so a group like that is never shown as cards.
+export function cardItems(sec, pageW = 1440, pageH = Infinity) {
+  const all = sec?.items || [];
+  const hit = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 4 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 4;
+  return all.filter((it) => it.x >= 0 && it.x + it.w <= pageW + 2 && it.y >= 0 && it.y + it.h <= pageH && it.w > 110 && it.h >= 90 && !all.some((o) => o !== it && hit(it, o)));
 }
 
 export function cleanBullets(s) {
@@ -95,22 +106,3 @@ export function wordBudgets(slots, L) {
   return slots.map((s) => fixed[s.purpose] || each);
 }
 
-// Plain-English description of a shot, for the writer prompts.
-export function describeSlot(slot, capture) {
-  const s = slot.sec;
-  switch (slot.purpose) {
-    case "intro":
-      return "Title card: logo and product name on a soft background.";
-    case "overview":
-      return `The homepage in a browser, gently scrolling the hero. Hero headline: "${s?.heading || ""}". Hero copy: "${(s?.text || capture.pages[0].description || "").slice(0, 300)}"`;
-    case "feature":
-      return `A section of the site titled "${s.heading}"${s.text ? `. Its copy says: "${s.text.slice(0, 380)}"` : ""}${cleanBullets(s).length ? `. Items: ${cleanBullets(s).join("; ")}` : ""}`;
-    case "feed":
-      return `Floating cards showing the site's live feed of ${s.itemNoun || "posts"} (section "${s.heading}"). These are individual ${s.itemNoun || "posts"} by users or editors — DO NOT mention, summarize or name any specific one. Describe what the feed means for the viewer (fresh content, discovery, community).`;
-    case "mobile":
-      return "The mobile version of the site inside a phone.";
-    case "cta":
-      return `End card: logo, a button, and the address ${capture.brand.domain}.`;
-  }
-  return "";
-}

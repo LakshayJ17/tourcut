@@ -46,17 +46,3 @@ export function humanize(text) {
   return t;
 }
 
-export function styleGuide(targetSeconds, tone) {
-  const words = Math.round(targetSeconds * 2.3);
-  return `
-VOICE AND COPY RULES (these matter more than anything else):
-- Sound like a founder or a sharp product marketer showing the product to a friend — warm, specific, confident, never salesy.
-- Total narration across all scenes: about ${words} words (${targetSeconds}s at a relaxed pace). Do not exceed it.
-- One idea per scene. Short sentences. Use contractions (it's, you'll, don't). Vary sentence length.
-- Be concrete: name real features, numbers and words that appear on the site. No vague benefits.
-- Never use these words or phrases: ${BANNED.join(", ")}.
-- No exclamation marks, no rhetorical "Tired of…?" openers, no "Meet X" cliché, no hashtags, no emoji.
-- Write domains the way a person says them (e.g. "linear dot app").
-- Tone: ${tone}.
-- On-screen headlines are 2–6 words, sentence case, and must not repeat the narration word for word.`;
-}

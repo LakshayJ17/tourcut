@@ -181,6 +181,7 @@ addEventListener("resize", () => {
   clearTimeout(aResize);
   aResize = setTimeout(drawAnalytics, 120);
 });
+addEventListener("themechange", drawAnalytics); // line colours differ between light and dark
 
 // ---------- users ----------
 const keysCell = (k) => {

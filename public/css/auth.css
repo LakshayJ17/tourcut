@@ -1,31 +1,39 @@
 /* Login and sign-up */
-body.auth { min-height: 100vh; display: flex; flex-direction: column; }
-.auth-main { flex: 1; display: grid; grid-template-columns: minmax(0, 440px) minmax(0, 520px); justify-content: center; align-items: center; gap: 80px; padding: 56px 40px 80px; }
-.auth-card { background: var(--card); border: 1px solid var(--ink); box-shadow: 6px 6px 0 var(--ink); padding: 32px 34px 28px; }
-.auth-card h1 { font-size: 40px; line-height: 1.05; margin: 10px 0 26px; overflow-wrap: anywhere; }
-.auth-card h1 .host { font-size: 0.8em; }
+body.auth { min-height: 100vh; display: flex; flex-direction: column; background: var(--paper); }
+body.auth .top { background: transparent; border-bottom-color: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.auth-main { flex: 1; display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 440px); justify-content: center; align-items: center; gap: 72px; padding: 40px 32px 88px; }
+.auth-card { background: var(--card); border: 1px solid var(--rule); border-radius: var(--r-xl); box-shadow: var(--sh-2); padding: 32px 32px 28px; }
+.auth-card h1 { font-size: 30px; line-height: 1.12; letter-spacing: -0.03em; margin: 8px 0 24px; overflow-wrap: anywhere; text-wrap: balance; }
+.auth-card h1 .host { color: var(--tally-ink); }
 .auth-card .btn.wide { margin-top: 6px; }
-.auth-card .error { margin: -4px 0 14px; }
-.switch { margin: 18px 0 0; }
-.switch a { color: var(--ink); }
+.auth-card .error { margin: -4px 0 14px; padding: 9px 12px; border-radius: var(--r-sm); background: var(--bad-soft); }
+.switch { margin: 18px 0 0; line-height: 1.55; }
+.switch a { color: var(--ink); font-weight: 500; }
 
-.auth-side { display: flex; flex-direction: column; gap: 12px; }
+.auth-side { display: flex; flex-direction: column; gap: 16px; }
 .auth-side p { margin: 0; }
-/* a clapperboard slate, drawn in CSS */
-.slate { background: var(--ink); color: var(--paper); border: 1px solid var(--ink); box-shadow: 6px 6px 0 var(--tally); }
-.slate .clap { height: 42px; border: 2px solid var(--ink); background: repeating-linear-gradient(120deg, var(--paper) 0 26px, var(--ink) 26px 52px); border-bottom: 3px solid var(--paper); transform-origin: 0 100%; transform: rotate(-7deg) translateY(-6px); }
-.slate dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; }
-.slate dl > div { padding: 14px 18px; border-top: 1px solid #3a352d; border-right: 1px solid #3a352d; }
-.slate dl > div:nth-child(even):not(.wide), .slate dl > div.wide { border-right: 0; }
-.slate dl > div.wide { grid-column: 1 / -1; }
-.slate dt { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: #8a8478; }
-.slate dd { margin: 4px 0 0; font-family: var(--serif); font-size: 28px; line-height: 1.1; }
-.slate dd.mono { font-family: var(--mono); font-size: 18px; color: var(--tally); }
-.ticks { list-style: none; margin: 4px 0 0; padding: 0; border-top: 1px solid var(--ink); }
-.ticks li { font-family: var(--serif); font-size: 24px; padding: 14px 0; border-bottom: 1px solid var(--rule); display: flex; gap: 14px; align-items: baseline; }
-.ticks li::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--tally); transform: translateY(-3px); }
+.auth-side h2 { margin: 0; font-size: 22px; letter-spacing: -0.025em; }
+
+/* a small picture of what you get: a video, its scenes, the steps */
+
+
+/* the "not allowed" page */
+.gate { max-width: 560px; margin: 0 auto; padding: 110px 32px; }
+.gate .code { margin: 0; font-size: 13px; font-weight: 500; color: var(--tally-ink); }
+.gate h1 { font-size: 40px; letter-spacing: -0.035em; margin: 12px 0 16px; }
+.gate p.body { color: var(--ink2); font-size: 16.5px; margin: 0 0 28px; }
 
 @media (max-width: 960px) {
-  .auth-main { grid-template-columns: 1fr; gap: 40px; padding: 32px 20px 56px; }
+  .auth-main { grid-template-columns: minmax(0, 440px); gap: 40px; padding: 24px 16px 56px; align-items: start; }
   .auth-side { display: none; }
+  .auth-card { padding: 26px 22px 22px; }
 }
+
+/* Google sign-in (shown only when the server has Google keys) */
+.google-btn { gap: 10px; justify-content: center; }
+.google-btn[hidden], .or[hidden] { display: none !important; }
+.or { display: flex; align-items: center; gap: 12px; margin: 4px 0; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+
+.still { margin: 0; border-radius: var(--r-lg); overflow: hidden; border: 1px solid var(--rule); aspect-ratio: 16 / 9; background: #000; }
+.still img { display: block; width: 100%; height: 100%; object-fit: cover; }

@@ -6,7 +6,7 @@
 //          narration in our own words. Code validates every choice and falls
 //          back to the fixed plan when the model returns something unusable.
 import { BANNED } from "./style.js";
-import { wordBudgets, cleanBullets, SKIP, targetWords } from "./plan.js";
+import { wordBudgets, cleanBullets, cardItems, SKIP, targetWords } from "./plan.js";
 import { writeBuiltin } from "./builtin.js";
 import { spokenDomain, pickCta } from "./index.js";
 import { MOODS } from "../music.js";
@@ -16,13 +16,16 @@ import { geminiVoicesReady } from "../gemini-tts.js";
 
 export const STRUCTURES = {
   problem: "Problem → fix: open on a specific, relatable frustration, then make the turn out loud (bring in the product by name as the way out) and show how it removes it.",
-  cold_open: "Cold open: start on the most impressive part of the product with a one-line hook, THEN the title card, then explain.",
+  cold_open: "Cold open: straight after the opening problem line, cut to the most impressive part of the product with a one-line hook, THEN the title card, then explain.",
   big_idea: "One big idea: name the single core benefit early; every shot after that is evidence for it.",
   walkthrough: "Walkthrough: how it works in three simple steps (first…, then…, and finally…), shown as you go.",
   persona: "Who it's for: speak to one specific kind of person and walk through how the product fits their day.",
-  proof: "Proof first: open with the most striking fact, number or outcome found on the site, then show how it delivers that.",
+  proof: "Proof first: straight after the opening problem line, give the most striking fact, number or outcome found on the site, then show how it delivers that.",
   contrast: "Old way vs. new way: describe how this is usually done (slow, messy), then make the turn out loud (the product by name, as the new way) and show how it does it instead.",
 };
+
+// How every video starts. One place, so the brief to the writer and the check after it agree.
+const OPENING = "one short line (8 to 16 words) naming a small, specific, everyday problem this customer has, which this product solves, in words they would use themselves. No product name in it. Its headline is 2 to 5 words of that problem.";
 
 const FX_CHOICES = ["natural", "studio", "warm", "broadcast", "bright", "room", "trailer"];
 const FLAT = new Set(["gemini:Charon", "gemini:Schedar", "gemini:Iapetus", "gemini:Sadaltager", "gemini:Orus", "gemini:Vindemiatrix"]);
@@ -117,8 +120,9 @@ YOUR JOB
 
 RULES FOR SHOTS
 - What the viewer sees must match what the line says, at that moment. A line about the problem, the old way, or life before the product never plays over the product's own pages: use STATEMENT for it. A line about a number uses STAT (only real numbers from the site). A line about a feature plays over the section that shows that feature.
-- Make this video's shape fit THIS product. Don't fall into the same sequence every time (title card, tours, cards, phone, end). Mix website shots with STATEMENT and STAT where they help, open on whatever hooks hardest, and skip shots that add nothing.
-- END must be the last shot. TITLE (logo card) is optional: open on it, use it after a cold open, or skip it when the story starts stronger on the product.
+- Make this video's shape fit THIS product. Don't fall into the same sequence every time (tours, cards, phone, end). Mix website shots with STATEMENT and STAT where they help, and skip shots that add nothing.
+- THE OPENING is the one fixed thing, in purpose, never in wording: the first shot is always a STATEMENT that names one small, specific, everyday problem this customer has, which this product solves. One short sentence in the customer's own words, something they'd nod at. No product name, no question, no "tired of". Keep it small: one line, about five seconds. The second shot is the turn: it brings in the product by name as the way out and puts it on screen. Don't spend a second shot on the problem.
+- END must be the last shot. TITLE (logo card) is optional: use it right after the opening problem line as the turn into the product, or skip it when the story moves faster without it. Never open on it.
 - MOBILE shows the site resizing from desktop to a phone. Use it when you talk about using it on the go.
 - Pick a camera for each website shot: "tour" (browser scrolling through the real page), "zoom" (push in on the section), "split" (section next to its bullet points, only if it has bullets), "cards" (floating cards, only for sections with item cards). Choose the camera that shows THAT line best. Mix cameras; avoid the same camera twice in a row; "cards" at most once.
 - A line that describes doing something on the site (typing, searching, clicking, pressing a button, asking a question) plays over a "tour" shot of a section that "can use" that control, with "action" set to it, so the viewer watches it happen.
@@ -265,8 +269,6 @@ Then: key_features: 3–6 specific features in plain words. steps_in_order: how 
   const keys = Object.keys(STRUCTURES).filter((k) => k !== "walkthrough" || steps.length >= 2);
   const suggested = keys[Math.floor(Math.random() * keys.length)];
   const hasNumbers = /\d/.test(JSON.stringify(brief?.facts || []) + String(brief?.proof || ""));
-  const openers = ["a STATEMENT hook in the brand's colours", "the product itself, already in use (a tour or zoom shot of its most interesting section)", ...(hasNumbers ? ["a STAT with the site's most striking number"] : []), "TITLE (the logo card)", "a zoom straight into the single most surprising feature"];
-  const opener = openers[Math.floor(Math.random() * openers.length)];
   const nShots = L <= 35 ? "4–5" : L <= 50 ? "5–7" : L <= 75 ? "7–9" : "9–11";
   const nMid = L <= 35 ? 5 : L <= 50 ? 6 : L <= 75 ? 8 : 10;
   const target = targetWords(L, nMid);
@@ -278,7 +280,7 @@ Tone: ${tonePrompt}.
 Length: ${L} seconds. That is about ${target} spoken words in total (this matters: the video is cut to the narration), across ${nShots} shots (END counts, and TITLE if you use it). TITLE line 6–14 words, END line 8–14 words, other lines 14–28 words. Keep sentences short enough to say in one breath.${opts.notes ? `\nDirection from the client (follow it): ${opts.notes}` : ""}
 
 STORY STRUCTURE FOR THIS VIDEO: ${suggested}: ${STRUCTURES[suggested]}
-OPENING FOR THIS VIDEO: open on ${opener} (unless the story clearly needs something else).${recentShapes.length ? `\nRECENT VIDEOS USED THESE SHOT ORDERS. Yours must be clearly different (different opening, different order of cameras, different mix):\n${recentShapes.map((x) => `- ${x}`).join("\n")}` : ""}
+OPENING FOR THIS VIDEO: the first shot is STATEMENT: ${OPENING} The structure above shapes everything after that line.${recentShapes.length ? `\nRECENT VIDEOS USED THESE SHOT ORDERS. After the opening line yours must be clearly different (different order of cameras, different mix):\n${recentShapes.map((x) => `- ${x}`).join("\n")}` : ""}
 (Other options, only if clearly better: ${keys.filter((k) => k !== suggested).join(", ")}.)${steps.length >= 2 ? `\nThe real steps, in order: ${steps.map((x, i) => `${i + 1}. ${x}`).join(" ")}` : "\nThe site doesn't describe step-by-step usage, so don't narrate steps."}
 
 SHOT LIST (pick from these ids)
@@ -304,6 +306,18 @@ Return JSON: {"structure":"${suggested}","shots":[{"shot":"<id>","camera":"<tour
     } catch (e) {
       log(`[dev] Couldn't adjust the length (${e.message.slice(0, 80)})`);
       break;
+    }
+  }
+  // Opening check: every video starts on the small problem the product solves.
+  const named = new RegExp(`\\b${String(capture.brand.name || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+  const opensOnProblem = (o) => o?.shots?.[0]?.shot === "STATEMENT" && words(o.shots[0].voiceover) >= 5 && words(o.shots[0].voiceover) <= 24 && !(capture.brand.name && named.test(o.shots[0].voiceover));
+  if (Array.isArray(out?.shots) && out.shots.length && !opensOnProblem(out)) {
+    log("[dev] The script doesn't open on the customer's problem; asking for that opening");
+    try {
+      const revised = await chatJSON({ system: WRITE_SYSTEM, user: `${user}\n\nYOUR DRAFT\n${JSON.stringify(out)}\n\nThe first shot must be STATEMENT: ${OPENING} Add that shot at the start (or rewrite your first shot into it), make the second shot bring in ${capture.brand.name} by name and show it, keep the rest of the story, and trim other lines so the total stays about ${target} words. Return the complete JSON again.`, schema });
+      if (opensOnProblem(revised) && buildScenes(revised, catalog, capture, opts)) out = revised;
+    } catch (e) {
+      log(`[dev] Couldn't rewrite the opening (${e.message.slice(0, 80)})`);
     }
   }
   // Fact check: an editor compares every line with the site and fixes anything wrong.
@@ -365,6 +379,15 @@ Then check the pictures. Each line plays over a shot from the SHOT LIST. The sho
   if (!scenes) {
     log("[dev] The AI's shot list didn't fit the site; using the standard plan with its lines");
     scenes = fallbackScenes(capture, opts, slots, out);
+  }
+  // Last line of defence for the opening: if no problem line survived the checks, the
+  // problem the strategist found in the brief opens the video.
+  if (scenes[0]?.type !== "statement") {
+    const line = firstSentencesWithin(String(brief?.problem || "").trim(), 20);
+    if (words(line) >= 5) {
+      log("[dev] Opening on the problem from the brief");
+      scenes = [{ type: "statement", page: capture.pages[0].id, section: 0, voiceover: line, delivery: "", transition: "cut", headline: firstWords(line), bullets: [] }, ...scenes];
+    }
   }
   noteShape(scenes);
   return { title: `${capture.brand.name} — explainer`, brief: { ...brief, production: undefined }, structure, production, scenes };
@@ -509,7 +532,7 @@ function fallbackScenes(capture, opts, slots, out) {
 
 const words = (s) => String(s || "").split(/\s+/).filter(Boolean).length;
 // Item cards that can really be shown: on the page (not a carousel's off-screen slides) and big enough.
-const goodItems = (sec, pageW = 1440) => (sec?.items || []).filter((it) => it.x >= 0 && it.x + it.w <= pageW + 2 && it.w > 110 && it.h >= 90);
+const goodItems = (sec, pageW = 1440) => cardItems(sec, pageW);
 
 // ---------- built-in check (no AI) ----------
 export { wordsOf, overlap };
