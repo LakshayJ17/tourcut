@@ -45,7 +45,14 @@
     <aside class="side" id="library" aria-label="My videos">
       <a class="btn ink new-video" href="/app" id="new-video"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>New video</a>
       <label class="lib-search" id="lib-search-box" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input type="search" id="lib-search" placeholder="Search your videos" aria-label="Search your videos" autocomplete="off"></label>
-      <div class="side-head"><span class="label">My videos</span><span class="lib-count" id="lib-count"></span></div>
+      <div class="side-head"><span class="label">My videos</span><span class="lib-count" id="lib-count"></span><button type="button" class="lib-select" id="lib-select" hidden>Select</button></div>
+      <div class="lib-bar" id="lib-bar" hidden>
+        <label class="lib-all"><input type="checkbox" id="lib-all"><span id="lib-sel-count">Select all</span></label>
+        <div class="lib-acts">
+          <button type="button" class="btn sm" id="lib-dl" disabled title="Download the selected videos">Download</button>
+          <button type="button" class="btn sm danger" id="lib-del" disabled title="Delete the selected videos">Delete</button>
+        </div>
+      </div>
       <nav id="gallery" class="side-list"></nav>
       <p id="lib-none" class="side-empty" hidden>No videos match that search.</p>
       <p id="empty" class="side-empty" hidden>Your videos will appear here once you make one.</p>

@@ -214,6 +214,7 @@ async function init() {
     $("#go2").tabIndex = show ? 0 : -1;
   }).observe($("#go"));
   $("#lib-search").addEventListener("input", filterLib);
+  initPicking();
 
   directState();
   await loadGallery();
@@ -1617,6 +1618,7 @@ async function loadGallery() {
         : j.status === "stopped" ? ["Stopped", "stopped"]
         : [`${j.duration ? fmtTime(j.duration) : ""} · ${j.options?.format || ""} · ${new Date(j.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`.replace(/^ · /, ""), ""];
       return `<a class="item ${state[1]}" href="/app/v/${j.id}" data-id="${j.id}">
+        <span class="it-check" aria-hidden="true"></span>
         <span class="it-thumb" style="${thumb ? `background-image:url('${thumb}')` : ""}"></span>
         <span class="it-text"><b>${esc(name)}</b><small>${esc(state[0])}</small></span>
       </a>`;
@@ -1624,11 +1626,18 @@ async function loadGallery() {
     .join("");
   $$("#gallery .item").forEach((c) =>
     c.addEventListener("click", (e) => {
+      if (picking) return (e.preventDefault(), togglePick(c.dataset.id));
       if (e.metaKey || e.ctrlKey || e.shiftKey) return; // let people open it in a new tab
       e.preventDefault();
       openStudio(c.dataset.id);
     }),
   );
+  // Selection survives the list refreshing; videos that are gone drop out of it.
+  readyIds = new Set(list.filter((j) => j.video && !/running|queued/.test(j.status)).map((j) => j.id));
+  const ids = new Set(list.map((j) => j.id));
+  for (const id of [...picked]) if (!ids.has(id)) picked.delete(id);
+  $("#lib-select").hidden = !list.length;
+  if (!list.length && picking) setPicking(false);
   markActive();
   $("#lib-search-box").hidden = list.length < 6;
   filterLib();
@@ -1647,6 +1656,81 @@ function filterLib() {
     if (hit) shown++;
   });
   $("#lib-none").hidden = !q || shown > 0;
+  syncPicks();
+}
+
+// ---------- select mode: tick several videos, then download or delete them together ----------
+let picking = false, readyIds = new Set();
+const picked = new Set();
+function setPicking(on) {
+  picking = on;
+  if (!on) picked.clear();
+  $("#library").classList.toggle("picking", on);
+  $("#lib-bar").hidden = !on;
+  $("#lib-select").textContent = on ? "Done" : "Select";
+  $("#lib-select").setAttribute("aria-pressed", String(on));
+  syncPicks();
+}
+function togglePick(id) {
+  picked.has(id) ? picked.delete(id) : picked.add(id);
+  syncPicks();
+}
+function syncPicks() {
+  const items = $$("#gallery .item");
+  for (const c of items) {
+    const on = picked.has(c.dataset.id);
+    c.classList.toggle("picked", on);
+    if (picking) (c.setAttribute("role", "checkbox"), c.setAttribute("aria-checked", String(on)));
+    else (c.removeAttribute("role"), c.removeAttribute("aria-checked"));
+  }
+  if (!picking) return;
+  const shown = items.filter((c) => !c.hidden);
+  const n = picked.size;
+  const all = $("#lib-all");
+  all.checked = shown.length > 0 && shown.every((c) => picked.has(c.dataset.id));
+  all.indeterminate = n > 0 && !all.checked;
+  $("#lib-sel-count").textContent = n ? `${n} selected` : "Select all";
+  const ready = [...picked].filter((id) => readyIds.has(id)).length;
+  $("#lib-dl").disabled = !ready;
+  $("#lib-dl").textContent = ready > 1 ? `Download ${ready}` : "Download";
+  $("#lib-del").disabled = !n;
+  $("#lib-del").textContent = n > 1 ? `Delete ${n}` : "Delete";
+}
+function initPicking() {
+  $("#lib-select").addEventListener("click", () => setPicking(!picking));
+  // "Select all" means every video in view (all of them, or the ones matching the search).
+  $("#lib-all").addEventListener("change", (e) => {
+    const shown = $$("#gallery .item").filter((c) => !c.hidden).map((c) => c.dataset.id);
+    for (const id of shown) e.target.checked ? picked.add(id) : picked.delete(id);
+    syncPicks();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && picking) setPicking(false); });
+  $("#lib-dl").addEventListener("click", () => {
+    const ids = [...picked].filter((id) => readyIds.has(id));
+    if (!ids.length) return;
+    const left = picked.size - ids.length;
+    // The browser downloads it in the background; the page stays where it is.
+    const a = document.createElement("a");
+    a.href = ids.length === 1 ? `/api/jobs/${ids[0]}/export?kind=mp4` : `/api/jobs-batch/download?ids=${ids.join(",")}`;
+    a.download = "";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    toast(`${ids.length > 1 ? `Downloading ${ids.length} videos as one file` : "Downloading the video"}${left ? `. ${left} still being made ${left > 1 ? "were" : "was"} left out` : ""}.`);
+  });
+  $("#lib-del").addEventListener("click", async () => {
+    const ids = [...picked];
+    if (!ids.length) return;
+    if (!confirm(ids.length > 1 ? `Delete ${ids.length} videos? This can't be undone.` : "Delete this video? This can't be undone.")) return;
+    $("#lib-del").disabled = true;
+    const r = await api("/api/jobs-batch/delete", { method: "POST", body: JSON.stringify({ ids }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return (toast(j.error || "Couldn't delete those videos.", true), syncPicks());
+    if (ids.includes(current)) showCreate();
+    setPicking(false);
+    await loadGallery();
+    toast(`${j.deleted} video${j.deleted === 1 ? "" : "s"} deleted${j.busy ? `. ${j.busy} still being made ${j.busy > 1 ? "were" : "was"} kept` : ""}.`, !!j.busy && !j.deleted);
+  });
 }
 
 let toastTimer = null;

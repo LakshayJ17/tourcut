@@ -18,7 +18,23 @@
 .lib-search svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); pointer-events: none; }
 .lib-search input { padding: 7px 10px 7px 31px; font-size: 13.5px; border-color: var(--rule); border-radius: var(--r-sm); }
 .side-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 18px 6px; }
-.side-head .label { color: var(--ink3); }
+.side-head .label { color: var(--ink3); margin-right: auto; }
+.side-head { gap: 6px; }
+/* Select mode: tick videos, then download or delete them together. */
+.lib-select { border: 0; background: none; padding: 2px 7px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 500; color: var(--ink2); }
+.lib-select:hover, .lib-select:focus-visible { background: var(--paper2); color: var(--ink); }
+.lib-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 2px 8px 6px; padding: 6px 6px 6px 9px; border: 1px solid var(--rule); border-radius: 12px; background: var(--card); box-shadow: var(--sh-1); }
+.lib-bar[hidden] { display: none; }
+.lib-all { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink2); cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lib-all input { width: 15px; height: 15px; margin: 0; accent-color: var(--solid); cursor: pointer; }
+.lib-acts { display: flex; gap: 6px; }
+.lib-acts .btn.sm { min-height: 28px; padding: 0 9px; font-size: 12.5px; }
+.it-check { display: none; flex: none; width: 17px; height: 17px; border-radius: 5px; border: 1.5px solid var(--rule2); background: var(--card); position: relative; transition: background 0.1s, border-color 0.1s; }
+.side.picking .it-check { display: block; }
+.side.picking .item { cursor: pointer; }
+.item.picked { background: var(--paper2); }
+.item.picked .it-check { background: var(--solid); border-color: var(--solid); }
+.item.picked .it-check::after { content: ""; position: absolute; left: 5px; top: 1.5px; width: 4px; height: 8px; border: solid var(--solid-fg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .lib-count { font-size: 11.5px; font-weight: 500; color: var(--ink3); font-variant-numeric: tabular-nums; }
 .lib-count:not(:empty) { padding: 0 7px; border-radius: 999px; background: var(--paper2); }
 .side-list { flex: 1; overflow: auto; padding: 2px 8px 10px; display: flex; flex-direction: column; gap: 2px; }

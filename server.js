@@ -972,6 +972,62 @@ app.get("/api/jobs/:id/export", requireUser, async (req, res) => {
   }
 });
 
+// Several videos at once, from the sidebar's select mode. Only the person's own videos;
+// anything else in the list is ignored as if it didn't exist.
+const pickedJobs = (req, ids) =>
+  [...new Set((Array.isArray(ids) ? ids : String(ids || "").split(",")).map(String).filter((x) => /^[\w-]{8,64}$/.test(x)))]
+    .slice(0, 200)
+    .map((id) => jobs.get(id))
+    .filter((j) => canSee(req.user, j));
+
+app.post("/api/jobs-batch/delete", requireUser, async (req, res) => {
+  const list = pickedJobs(req, req.body?.ids);
+  let deleted = 0, busy = 0;
+  for (const j of list) {
+    if (j.status === "running") { busy++; continue; } // same rule as deleting one
+    await removeJob(j);
+    deleted++;
+  }
+  res.json({ deleted, busy });
+});
+
+// One finished video: its MP4. Several: one ZIP with their MP4s.
+app.get("/api/jobs-batch/download", requireUser, async (req, res) => {
+  const list = pickedJobs(req, req.query.ids).filter((j) => j.video && j.status !== "running" && j.status !== "queued");
+  if (!list.length) return res.status(404).json({ error: "None of those videos are ready to download." });
+  if (list.length === 1) return res.redirect(303, `/api/jobs/${list[0].id}/export?kind=mp4`);
+  try {
+    const { exportVideo } = await import("./src/export.js");
+    const zip = await import("./src/zip.js");
+    const files = [];
+    for (const j of list) {
+      try {
+        await ensureLocalFiles(j, "mp4");
+        const { file, filename } = await exportVideo(j, "mp4");
+        const st = await fs.stat(file);
+        files.push({ j, file, filename, size: st.size, mtime: st.mtime });
+      } catch (e) {
+        console.error(`[dev] download: skipped ${j.id}: ${e.message}`);
+      }
+    }
+    if (!files.length) return res.status(404).json({ error: "Those videos' files aren't available any more." });
+    const names = zip.uniqueNames(files.map((f) => f.filename));
+    const entries = files.map((f, i) => ({ name: names[i], file: f.file, size: f.size, mtime: f.mtime }));
+    const total = zip.zipSize(entries);
+    if (total > zip.ZIP_LIMIT) return res.status(413).json({ error: "That's more than 4 GB in one go. Please choose fewer videos." });
+    for (const f of files) countView(f.j, "downloads", 0);
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Length", String(total));
+    res.setHeader("Content-Disposition", `attachment; filename="tourcut-videos-${new Date().toISOString().slice(0, 10)}.zip"`);
+    await zip.writeZip(res, entries);
+    res.end();
+  } catch (e) {
+    if (!res.headersSent) return res.status(500).json({ error: "Couldn't prepare the download. Please try again." });
+    console.error(`[dev] download failed mid-way: ${e.message}`);
+    res.destroy();
+  }
+});
+
 // ---------- usage analytics (each person's own videos only) ----------
 const dayKey = (d = new Date()) => d.toISOString().slice(0, 10);
 const recentViews = new Map(); // `${jobId}:${type}:${viewer}` -> last counted time
