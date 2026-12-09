@@ -169,11 +169,18 @@ body.ai-on .ai-hide { display: none; }
 .working .meter { background: rgba(255, 255, 255, 0.14); }
 .working .meter span { background: var(--tally); }
 .bg-note { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; color: #98958b; }
+.working.stopped .tc, .working.stopped .meter, .working.stopped .eta, .working.stopped .bg-note, .working.stopped .stop-row,
+.working.review .stop-row, .working.failed .stop-row,
 .working.failed .tc, .working.failed .meter, .working.failed .eta, .working.failed .bg-note,
 .working.review .tc, .working.review .meter, .working.review .eta, .working.review .bg-note { display: none; }
 .working.failed .log, .working.review .log { font-size: 14px; line-height: 1.5; }
 .working.failed .log p { margin: 0; color: #ffab99; }
 .working.review .log p { margin: 0; color: var(--on-dark2); }
+.working.stopped .log { font-size: 14px; line-height: 1.5; }
+.working.stopped .log p { margin: 0; color: var(--on-dark2); }
+.stop-row { display: flex; }
+.stop-row:has(#stop-btn[hidden]) { display: none; }
+.item.stopped small { color: var(--ink3); }
 .working.review .shots { opacity: 0.14; }
 .fail-title { font-size: 24px; font-weight: 500; letter-spacing: -0.025em; color: var(--on-dark); margin-bottom: 6px; }
 .fail-actions { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
@@ -408,3 +415,13 @@ body.ai-on .ai-hide { display: none; }
 .bk-color input:not([type=color]) { min-width: 0; font-family: var(--mono); font-size: 13px; }
 .bk-fornew { margin-top: 12px; font-size: 13px; }
 @media (max-width: 480px) { .bk-fields { grid-template-columns: 1fr; } }
+
+/* ask AI */
+.ai-edit { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.ai-edit .label { font-size: 12.5px; font-weight: 600; }
+.ai-edit textarea { width: 100%; resize: vertical; min-height: 54px; font: inherit; font-size: 13.5px; line-height: 1.45; padding: 8px 10px; border-radius: var(--r-sm); border: 1px solid var(--rule2); background: var(--paper); color: var(--ink); }
+.ai-foot { display: flex; align-items: flex-start; gap: 10px; }
+.ai-note { flex: 1; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--ink2); min-height: 1px; }
+.ai-note.bad { color: var(--bad); }
+.ai-foot .btn { flex: none; }
+.ai-note .linkish { font-size: inherit; }

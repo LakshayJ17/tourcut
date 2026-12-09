@@ -7,6 +7,7 @@
 // so overlays (cursor, focus spotlight, punch-in zooms) stay aligned. CSS
 // animations and <video> elements are slowed down to match the capture speed,
 // so they play at their real pace in the final video.
+import { launchSiteBrowser, isBlank } from "./blank.js";
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -76,6 +77,9 @@ async function locate(tab, action, scrollY) {
     .catch(() => null);
 }
 
+// Above this, a 10-second shot would take over two minutes to film.
+const SLOW_FRAME_MS = 450;
+
 export const LIVE_TYPES = new Set(["browser", "focus", "split", "phone"]);
 
 export async function recordLive(scenes, capture, dir, { style = "dynamic", fps: FPS = 30, scale = 1, log = () => {}, onProgress = () => {} } = {}) {
@@ -86,16 +90,22 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
   const dsfFor = (s) => clamp(Math.round(1.2 * scale * zoomOf(s) * 4) / 4, 2, 3);
   const mdsf = scale >= 1.9 ? 3 : 2;
   const dyn = style === "dynamic";
-  const todo = scenes.filter((s) => LIVE_TYPES.has(s.type) && (s.type !== "phone" || capture.mobile));
+  // A shot marked "still" (by the AI box or an earlier check) uses the screenshot.
+  const todo = scenes.filter((s) => LIVE_TYPES.has(s.type) && !s.still && (s.type !== "phone" || capture.mobile));
   if (!todo.length) return;
+  // Pages with a 3D scene (marked when the site was captured) are filmed in a browser that
+  // draws 3D in software; everything else in the normal, faster one.
   const browser = await chromium.launch();
+  let browser3d = null;
   const totalFrames = todo.reduce((a, s) => a + Math.ceil((s.dur + T) * FPS), 0);
   let done = 0;
   try {
     for (const s of todo) {
       const page = capture.pages.find((p) => p.id === s.page) || capture.pages[0];
       const mobile = s.type === "phone";
-      const ctx = await browser.newContext(
+      const needs3d = mobile ? capture.mobile?.needs3d : page.needs3d;
+      if (needs3d) browser3d ??= await launchSiteBrowser(chromium);
+      const ctx = await (needs3d ? browser3d : browser).newContext(
         mobile
           ? { ...devices["iPhone 13"], deviceScaleFactor: mdsf, locale: "en-US" }
           : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: dsfFor(s), locale: "en-US", colorScheme: "light" },
@@ -116,6 +126,13 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
         await scrollTo(curve(0));
         await tab.waitForTimeout(1200); // let the first view's images and reveals settle
         await dismissOverlays(tab);
+        // Some views take longer to draw (3D scenes, late-loading pictures): wait up to ~6 s.
+        for (let tries = 0; tries < 6; tries++) {
+          const probe = await tab.screenshot({ type: "jpeg", quality: 50, scale: "css" }).catch(() => null);
+          if (!probe || !(await isBlank(probe))) break;
+          if (tries === 0) log(`[dev] ${s.id}: the page hasn't drawn yet, waiting`);
+          await tab.waitForTimeout(1000);
+        }
 
         const cdp = await ctx.newCDPSession(tab);
         await cdp.send("Animation.enable").catch(() => {});
@@ -160,6 +177,9 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
           // animations and videos by the same factor so they play at real speed.
           if (k === 6 || k % 60 === 0) {
             const perFrame = (Date.now() - t0) / (k + 1);
+            // Too slow to film smoothly (a heavy 3D page drawn without a graphics card): the
+            // shot uses the still picture of the page instead, which the camera still moves over.
+            if (k === 6 && perFrame > SLOW_FRAME_MS) throw new Error(`too slow to film (${Math.round(perFrame)} ms a frame)`);
             const r = clamp(1000 / FPS / perFrame, 0.05, 1);
             if (Math.abs(r - rate) > 0.05) {
               rate = r;
@@ -170,6 +190,16 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
           if (++done % 15 === 0) onProgress(done / totalFrames);
         }
         if (typing) await typing;
+        // Nobody watches the footage before it's used: check it. If most of it is blank
+        // (the site never drew, or went blank mid-shot), the shot uses the screenshot instead.
+        const picks = [0.15, 0.5, 0.85].map((f) => path.join(outDir, `f${String(Math.min(n - 1, Math.floor(n * f))).padStart(4, "0")}.jpg`));
+        const blanks = (await Promise.all(picks.map((f) => isBlank(f)))).filter(Boolean).length;
+        if (blanks >= 2) {
+          log(`[dev] Live footage for ${s.id} came out blank (${blanks}/3 checks); using a screenshot instead`);
+          delete s.live;
+          await fs.rm(outDir, { recursive: true, force: true }).catch(() => {});
+          continue;
+        }
         s.live = { dir: `live/${s.id}`, frames: n, fps: FPS };
         log(`[dev] Filmed ${s.id} (${(n / FPS).toFixed(1)}s) in ${((Date.now() - t0) / 1000).toFixed(0)}s`);
       } catch (e) {
@@ -181,6 +211,7 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
     }
   } finally {
     await browser.close();
+    await browser3d?.close().catch(() => {});
   }
   onProgress(1);
 }

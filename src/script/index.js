@@ -129,24 +129,75 @@ export async function rewriteLine({ text, how, headline = "", brand = "", writer
     user: `Product: ${brand}\nOn-screen headline for this scene: ${headline || "(none)"}\nCurrent line: ${text}\n\n${REWRITE_HOW[how] || REWRITE_HOW.punchier}`,
     schema: { type: "object", properties: { line: { type: "string" } }, required: ["line"] },
   };
+  return chatWithAny(order, req, { ollamaModel, log }, (out) => {
+    const line = humanize(noDashes(String(out?.line || "").replace(/["“”]/g, "").trim()));
+    return line ? { line } : null;
+  });
+}
+
+// Tries each AI writer in order until one gives a usable answer (accept() returns non-null).
+async function chatWithAny(order, req, { ollamaModel, log = () => {} }, accept) {
   for (const name of order) {
     let w;
     try {
       w = await resolveWriter(name, null, { writer: name, ollamaModel, log });
     } catch (e) {
-      log(`[dev] rewrite ${name}: ${e.message}`);
+      log(`[dev] AI ${name}: ${e.message}`);
       continue;
     }
     if (!w) continue;
     try {
-      const out = await w.chat(req);
-      const line = humanize(noDashes(String(out?.line || "").replace(/["“”]/g, "").trim()));
-      if (line) return { line, by: w.label };
+      const got = accept(await w.chat(req));
+      if (got) return { ...got, by: w.label };
     } catch (e) {
-      log(`[dev] rewrite with ${w.label} failed: ${String(e.message).split("\n")[0].slice(0, 160)}`);
+      log(`[dev] AI with ${w.label} failed: ${String(e.message).split("\n")[0].slice(0, 160)}`);
     }
   }
   return null;
+}
+
+// "Tell the AI what to change": applies a request written in plain words to the script
+// and the settings. Gets the scenes (numbered) and the settings with their allowed values;
+// answers with only what changes. Everything it returns is checked again by the caller.
+export async function editByRequest({ request, scenes, settings, choices, brand = "", writer = "auto", ollamaModel, log = () => {} }) {
+  const order = writer === "auto" || writer === "builtin" ? ["gemini", "groq", "ollama", "claude"] : [writer, ...["gemini", "groq", "ollama"].filter((x) => x !== writer)];
+  const list = scenes.map((x, i) => ({ n: i + 1, type: x.type, headline: x.headline || "", voiceover: x.voiceover || "", extraSeconds: x.hold || 0 }));
+  const req = {
+    system: [
+      "You edit short narrated product videos for the person who made them. They tell you, in their own words, what to change; you change exactly that and nothing else.",
+      "Script rules: each scene's voiceover is read aloud by a narrator, its headline shows on screen. Keep every fact with the same meaning; never add claims, numbers, prices, timings or features that are not already in the script. No dashes, no emoji, no quotation marks. The intro and outro headlines are the brand name unless the person asks otherwise.",
+      "You can: rewrite a scene's voiceover or headline, give a scene 0 to 3 extra seconds, remove scenes (never all of them), and change settings to one of the allowed values listed. You cannot add new scenes, film new parts of the website, change colours or logos, or change anything not listed; say so in cantDo if asked.",
+      "When the person gives wording to use, use it, but rewrite the sentence around it so it reads naturally aloud: drop words it makes redundant, never stack two phrases that say the same thing (not 'answers backed by sources complete with source citations').",
+      "If a scene's on-screen headline says the thing being changed, change the headline too, so it says the new point in its own right (for 'tells you plainly when the answer isn't there', a headline like 'Says when it doesn't know', never the opposite or a vaguer claim). Headlines are 2 to 6 words, no full stop.",
+      "A request about specific words or claims changes only the scenes that contain them. A request about the whole video (shorter, more casual) may change every scene.",
+      "Return only scenes you change (by their number n) and only settings you change. summary: one short plain sentence to the person, starting with a verb, saying what changed (e.g. 'Shortened every line and switched to a calmer voice'). Never start it with I.",
+    ].join("\n"),
+    user: `Product: ${brand}\n\nScenes:\n${JSON.stringify(list, null, 1)}\n\nCurrent settings:\n${JSON.stringify(settings)}\n\nAllowed values:\n${JSON.stringify(choices)}\n\nWhat the person wants:\n${request}`,
+    schema: {
+      type: "object",
+      properties: {
+        summary: { type: "string" },
+        cantDo: { type: "string" },
+        scenes: {
+          type: "array",
+          items: { type: "object", properties: { n: { type: "integer" }, headline: { type: "string" }, voiceover: { type: "string" }, extraSeconds: { type: "integer" }, remove: { type: "boolean" } }, required: ["n"] },
+        },
+        settings: {
+          type: "object",
+          properties: Object.fromEntries(Object.keys(choices).map((k) => [k, { type: "string" }])),
+        },
+      },
+      required: ["summary"],
+    },
+  };
+  return chatWithAny(order, req, { ollamaModel, log }, (out) => (out && typeof out.summary === "string" ? { out } : null));
+}
+
+// The AI box with the full picture: the request plus a measured report of the video
+// (see src/director.js). One AI call; the answer is checked by the caller.
+export async function directByRequest(prompt, { writer = "auto", ollamaModel, log = () => {} } = {}) {
+  const order = writer === "auto" || writer === "builtin" ? ["gemini", "groq", "ollama", "claude"] : [writer, ...["gemini", "groq", "ollama"].filter((x) => x !== writer)];
+  return chatWithAny(order, prompt, { ollamaModel, log }, (out) => (out && typeof out.summary === "string" ? { out } : null));
 }
 
 // Turn section references into concrete camera moves; validate everything.
@@ -183,8 +234,13 @@ export function finalizeStoryboard(raw, capture, opts = {}) {
       ...(s.action ? { action: s.action } : {}),
       ...(s.stat ? { stat: String(s.stat).slice(0, 16) } : {}),
       ...(s.hold > 0 ? { hold: Math.min(3, Number(s.hold)) } : {}),
+      // Set by the AI box or the automatic checks: film nothing live / no pointer on this shot.
+      ...(s.still ? { still: true } : {}),
+      ...(s.noPointer ? { noPointer: true } : {}),
     };
+    if (scene.noPointer) delete scene.action;
     Object.assign(scene, geometryFor(scene, page, sec, capture));
+    if (scene.noPointer) for (const k of ["cursor", "hovers", "actionAt"]) delete scene[k];
     return scene;
   });
   // The first look at the website starts at the top of the page, the way a visitor sees

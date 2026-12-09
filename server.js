@@ -21,6 +21,7 @@ import * as storage from "./src/storage.js";
 import { assertPublicUrl } from "./src/net-guard.js";
 import { noteShape } from "./src/script/llm.js";
 import * as feedback from "./src/feedback.js";
+import * as director from "./src/director.js";
 import { voiceRestingUntil } from "./src/gemini-tts.js";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -55,7 +56,9 @@ const smallJson = express.json({ limit: "2mb" });
 app.use((req, res, next) => (req.path === "/api/feedback" ? bigJson : smallJson)(req, res, next));
 
 // ---------- sessions ----------
-const COOKIE = "sitereel_session";
+const COOKIE = "tourcut_session";
+// The name before the rename to Tourcut: still accepted, and swapped for the new name.
+const OLD_COOKIE = "sitereel_session";
 function readCookie(req, name) {
   for (const part of String(req.headers.cookie || "").split(";")) {
     const i = part.indexOf("=");
@@ -69,6 +72,14 @@ function setSessionCookie(res, token, maxAge) {
 const clearSessionCookie = (res) => res.setHeader("Set-Cookie", `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag(res)}`);
 app.use((req, res, next) => {
   req.token = readCookie(req, COOKIE);
+  if (!req.token && (req.token = readCookie(req, OLD_COOKIE))) {
+    req.user = auth.userForToken(req.token);
+    if (req.user) {
+      res.append("Set-Cookie", `${COOKIE}=${encodeURIComponent(req.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 86400}${secureFlag(res)}`);
+      res.append("Set-Cookie", `${OLD_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag(res)}`);
+    }
+    return next();
+  }
   req.user = auth.userForToken(req.token);
   next();
 });
@@ -118,9 +129,10 @@ const canSee = (u, j) => !!u && !!j && ownerOf(j) === u.id;
 function videosToday(userId) {
   const d = new Date();
   const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).toISOString();
-  return [...jobs.values()].filter((j) => ownerOf(j) === userId && (j.createdAt || "") >= start).length;
+  // Videos that failed or were stopped don't count: the person got nothing for them.
+  return [...jobs.values()].filter((j) => ownerOf(j) === userId && j.status !== "failed" && j.status !== "stopped" && (j.createdAt || "") >= start).length;
 }
-const PUBLIC_FIELDS = ["id", "url", "title", "status", "stage", "progress", "logs", "shots", "storyboard", "video", "duration", "options", "brand", "error", "createdAt", "updatedAt", "version", "queuePos", "direction", "share", "brandKit"];
+const PUBLIC_FIELDS = ["stopRequested", "stoppedAt", "id", "url", "title", "status", "stage", "progress", "logs", "shots", "storyboard", "video", "duration", "options", "brand", "error", "createdAt", "updatedAt", "version", "queuePos", "direction", "share", "brandKit"];
 const pub = (j) => ({
   ...Object.fromEntries(PUBLIC_FIELDS.map((k) => [k, j[k]])),
   eta: etaFor(j),
@@ -241,9 +253,16 @@ async function runOne({ job, kind }) {
   job.runStartedAt = Date.now();
   job.runStartProgress = job.progress || 0;
   const startedAt = Date.now();
+  job.stopRequested = false;
+  job.stoppedAt = undefined;
+  // The pipeline reports progress constantly; a stop request ends the run at its next report.
+  const halt = () => {
+    if (job.stopRequested) throw new StoppedError();
+  };
   const ctx = {
     musicDir: MUSIC,
     log: (m) => {
+      halt();
       console.log(`[${job.id.slice(0, 6)}] ${m}`);
       // "[dev]" messages are technical details for the server console only.
       if (m.startsWith("[dev] ")) return;
@@ -251,21 +270,33 @@ async function runOne({ job, kind }) {
       touch(job);
     },
     stage: (s, p) => {
+      halt();
       job.stage = s;
       if (p != null) job.progress = p;
       touch(job);
     },
     progress: (p) => {
+      halt();
       if (Math.abs(p - (job.progress || 0)) >= 0.004) {
         job.progress = p;
         broadcast(job);
       }
     },
-    save: () => touch(job),
+    save: () => (halt(), touch(job)),
   };
   try {
     // The job runs with its owner's own AI keys (or none); see src/settings.js.
     const result = await withUserKeys(userKeys.effectiveKeys(ownerOf(job)), () => (kind === "full" ? runJob(job, ctx) : produce(job, null, ctx)));
+    job.stopRequested = false; // finished before the stop took effect: keep the result
+    // Last check before the person sees it: if a shot came out blank anyway, it's fixed and
+    // the video is made once more; the broken version isn't kept.
+    if (result !== "review" && job.video) {
+      const broken = job.version;
+      if (await repairBlankShots(job, ctx)) {
+        await withUserKeys(userKeys.effectiveKeys(ownerOf(job)), () => produce(job, null, ctx));
+        if (job.version !== broken) await dropVersion(job, broken);
+      }
+    }
     if (result === "review") {
       // The script is written; the person reads and edits it before the video is made.
       job.status = "review";
@@ -293,12 +324,82 @@ async function runOne({ job, kind }) {
     // Runs after every finished render and re-render. Retries on its own; a failure is only logged.
     storage.uploadJob(job, ownerOf(job), ctx.log).then((ok) => ok && persist(job).catch(() => {})).catch((e) => ctx.log(`[dev] Cloud copy failed: ${String(e?.message).slice(0, 120)}`));
   } catch (e) {
+    if (job.stopRequested) {
+      await afterStop(job, kind);
+      touch(job);
+      return;
+    }
     console.error(e);
     job.status = "failed";
     job.error = friendlyError(e);
     ctx.log(`[dev] Failed: ${e.message.split("\n")[0].slice(0, 400)}`);
   }
   touch(job);
+}
+
+// Measures the finished video; blank website shots become still pictures of a part of the
+// site that has something on it. Returns true when something was changed.
+async function repairBlankShots(job, ctx) {
+  try {
+    const report = await director.videoReport(job);
+    if (!report.shots.some((s) => s.problem)) return false;
+    const capture = await captureOfJob(job);
+    const fixes = director.autoFixes(report, capture.pages ? await director.placesOf(capture, job.dir) : []);
+    const scenes = job.storyboard?.scenes || [];
+    if (!fixes.length || report.shots.length !== scenes.length) return false;
+    for (const f of fixes) {
+      const sc = scenes[f.n - 1];
+      Object.assign(sc, { still: true, noPointer: true }, f.page ? { page: f.page, section: f.section } : {}, f.type ? { type: f.type } : {});
+      delete sc.n;
+    }
+    ctx.log(`[dev] Final check: shot(s) ${fixes.map((f) => f.n).join(", ")} came out blank; remaking with still pictures`);
+    ctx.log("A shot came out empty, so it's being fixed before your video is ready");
+    return true;
+  } catch (e) {
+    ctx.log(`[dev] Final check couldn't run: ${String(e.message).slice(0, 120)}`);
+    return false;
+  }
+}
+// Removes one version and its files (used when a version was replaced by a fixed one).
+async function dropVersion(job, v) {
+  job.versions = (job.versions || []).filter((x) => x.v !== v);
+  for (const f of [`video-v${v}.mp4`, `thumb-v${v}.jpg`, `timeline-v${v}.json`]) await fs.rm(path.join(job.dir, f), { force: true }).catch(() => {});
+}
+
+class StoppedError extends Error {
+  constructor() {
+    super("Stopped by the person who started it");
+  }
+}
+
+// Where a stopped run leaves the video. A first run ends "stopped" (start it again or
+// change the settings). A new version leaves the last finished one as it was, and a
+// first make from a reviewed script goes back to the script.
+async function afterStop(job, kind) {
+  job.stopRequested = false;
+  job.stoppedAt = Date.now();
+  job.queuePos = 0;
+  job.error = undefined;
+  job.resumes = 0;
+  const cur = job.video && (job.versions || []).find((v) => v.v === job.version);
+  if (kind !== "full" && cur) {
+    for (const [from, to] of [[`thumb-v${cur.v}.jpg`, "thumb.jpg"], [`timeline-v${cur.v}.json`, "timeline.json"]])
+      await fs.copyFile(path.join(job.dir, from), path.join(job.dir, to)).catch(() => {});
+    if (job.storyboard && cur.scenes?.length) job.storyboard.scenes = JSON.parse(JSON.stringify(cur.scenes));
+    if (cur.options) job.options = JSON.parse(JSON.stringify(cur.options));
+    job.duration = cur.duration;
+    job.status = job.stage = "done";
+    job.progress = 1;
+    job.logs = [...(job.logs || []), { t: Date.now(), m: "Stopped. Your video is as it was." }];
+  } else if (kind !== "full" && job.storyboard && !job.video) {
+    job.status = job.stage = "review";
+    job.progress = 0.3;
+    job.logs = [...(job.logs || []), { t: Date.now(), m: "Stopped. Your script is still here." }];
+  } else {
+    job.status = "stopped";
+    job.logs = [...(job.logs || []), { t: Date.now(), m: "Stopped" }];
+  }
+  console.log(`[${job.id.slice(0, 6)}] [dev] Stopped (${kind})`);
 }
 
 // What the person sees when a video fails. The real error goes to the server console.
@@ -324,7 +425,7 @@ function cleanOptions(o = {}, prev = {}) {
   const pick = (v, ok, d) => (ok(v) ? v : d);
   const get = (k) => o[k] ?? prev[k];
   return {
-    length: pick(Number(get("length")), (v) => [30, 45, 60, 90].includes(v), 60),
+    length: pick(Number(get("length")), (v) => [30, 45, 60, 90, 120].includes(v), 60),
     tone: pick(get("tone"), (v) => v in TONES, "confident"),
     format: pick(get("format"), (v) => v in FORMATS, "16:9"),
     voice: pick(get("voice"), isValidVoice, "orig:aria"),
@@ -469,6 +570,42 @@ app.get("/api/jobs/:id/events", requireUser, (req, res) => {
   });
 });
 
+// Stop a video that's waiting or being made. A waiting one stops at once; one being
+// made stops at its next step (a few seconds at most), so the reply only confirms the request.
+app.post("/api/jobs/:id/stop", requireUser, async (req, res) => {
+  const j = jobs.get(req.params.id);
+  if (!canSee(req.user, j)) return res.status(404).json({ error: "Not found" });
+  if (j.status === "queued") {
+    const qi = queue.findIndex((q) => q.job.id === j.id);
+    const kind = qi >= 0 ? queue[qi].kind : j.runKind || "full";
+    if (qi >= 0) queue.splice(qi, 1);
+    queue.forEach((q, i) => ((q.job.queuePos = i + 1), touch(q.job)));
+    await afterStop(j, kind);
+    touch(j);
+  } else if (j.status === "running") {
+    j.stopRequested = true;
+    touch(j);
+  } else return res.status(409).json({ error: "This video isn't being made right now" });
+  res.json(pub(j));
+});
+
+// Start a stopped video again from the beginning, with the same link and settings.
+app.post("/api/jobs/:id/restart", requireUser, async (req, res) => {
+  const j = jobs.get(req.params.id);
+  if (!canSee(req.user, j)) return res.status(404).json({ error: "Not found" });
+  if (j.status !== "stopped") return res.status(409).json({ error: "Only a stopped video can be started again" });
+  const limit = auth.dailyLimitOf(req.user);
+  if (videosToday(req.user.id) >= limit) return res.status(429).json({ error: `You've made ${limit} videos today, which is your daily limit. It resets at midnight.` });
+  const full = await storageFull(req.user);
+  if (full) return res.status(413).json({ error: full });
+  j.shots = [];
+  j.progress = 0;
+  j.stage = "queued";
+  j.logs = [...(j.logs || []), { t: Date.now(), m: "Starting again" }];
+  enqueue(j, "full");
+  res.json(pub(j));
+});
+
 // Re-render with an edited script and/or new options (voice, format, music...).
 app.post("/api/jobs/:id/render", requireUser, async (req, res) => {
   const j = jobs.get(req.params.id);
@@ -605,6 +742,9 @@ function applySceneEdits(j, list, capture) {
       subline: noDashes(s.subline ?? prev.subline ?? "").slice(0, 140),
       bullets: Array.isArray(s.bullets) ? s.bullets.map(String).slice(0, 3) : prev.bullets || [],
       cta: s.cta != null ? String(s.cta).slice(0, 30) : prev.cta,
+      // Picture fixes (from the AI box): a still picture instead of live footage, no pointer.
+      still: s.still === true || (s.still !== false && !!prev.still) || undefined,
+      noPointer: s.noPointer === true || (s.noPointer !== false && !!prev.noPointer) || undefined,
     };
   });
 }
@@ -651,6 +791,105 @@ app.post("/api/jobs/:id/rewrite", requireUser, (req, res) => withUserKeys(keysOf
   const out = await rewriteLine({ text, how, headline: String(req.body?.headline || "").slice(0, 80), brand: j.brand?.name || "", writer: j.options?.writer, ollamaModel: j.options?.ollamaModel, log: (m) => console.log(`[${j.id.slice(0, 6)}] ${m}`) }).catch((e) => (console.error(e), null));
   if (!out) return res.status(503).json({ error: "Rewriting needs an AI writer. Add a free key in AI keys, or try again in a minute." });
   res.json({ text: out.line });
+}));
+
+// "Ask AI": a change request in plain words, applied to the script and settings as they
+// are in the editor. Nothing is saved here; the editor shows the changes, and they're used
+// by the next version like any other edit.
+app.post("/api/jobs/:id/ai-edit", requireUser, (req, res) => withUserKeys(keysOf(req.user), async () => {
+  const j = jobs.get(req.params.id);
+  if (!canSee(req.user, j)) return res.status(404).json({ error: "Not found" });
+  const request = String(req.body?.request || "").trim().slice(0, 800);
+  if (!request) return res.status(400).json({ error: "Write what you'd like to change" });
+  const scenes = (Array.isArray(req.body?.scenes) ? req.body.scenes : []).slice(0, 40).map((x) => ({
+    type: String(x?.type || "").slice(0, 20),
+    headline: String(x?.headline || "").slice(0, 120),
+    voiceover: String(x?.voiceover || "").slice(0, 600),
+    hold: Number(x?.hold) || 0,
+  }));
+  if (!scenes.length) return res.status(400).json({ error: "This video has no script to change" });
+  const hasGemini = !!getSettings().geminiKey;
+  // Allowed values, in the editor's own terms (what its fields hold).
+  const opt = (id, label) => ({ id: String(id), label });
+  const choices = {
+    voice: VOICES.filter((v) => hasGemini || !v.id.startsWith("gemini:")).map((v) => opt(v.id, `${v.name}: ${v.desc || ""}${v.gender ? ` (${v.gender === "f" ? "female" : "male"})` : ""}`)),
+    voiceFx: Object.entries(VOICE_FX).map(([id, f]) => opt(id, f.label)),
+    tone: Object.entries(TONES).map(([id, t]) => opt(id, t.label)),
+    music: [opt("auto", "Music matched to the tone"), ...Object.entries(MOODS).map(([id, m]) => opt(id, `${m.label}: ${m.desc || ""}`)), opt("none", "No music")],
+    style: [opt("dynamic", "Dynamic editing, quick cuts"), opt("smooth", "Smooth editing, slow camera")],
+    format: [opt("16:9", "Wide, for YouTube and websites"), opt("9:16", "Tall, for Reels, Shorts and TikTok"), opt("1:1", "Square, for feeds")],
+    speed: [opt("0.9", "Slower voice"), opt("1", "Normal pace"), opt("1.1", "Faster voice")],
+    captions: [opt("karaoke", "Captions word by word"), opt("bold", "Bold captions"), opt("pill", "Subtitles"), opt("off", "No captions")],
+    sfx: [opt("true", "Sound effects on"), opt("false", "Sound effects off")],
+    resolution: [opt("1080", "1080p"), opt("2160", "4K")],
+  };
+  const settings = Object.fromEntries(Object.keys(choices).map((k) => [k, String(req.body?.settings?.[k] ?? "")]));
+  const at = Number.isFinite(Number(req.body?.at)) && req.body?.at !== null ? Number(req.body.at) : null;
+  const log = (m) => console.log(`[${j.id.slice(0, 6)}] ${m}`);
+
+  // 1. Look: what the current video actually shows (measured, no AI).
+  const capture = await captureOfJob(j);
+  const report = await director.videoReport(j).catch((e) => (log(`[dev] AI box report failed: ${e.message}`), { shots: [] }));
+  // The report describes the current version; once scenes were added, removed or moved in
+  // the editor, the numbers don't line up, so only the script is sent.
+  const aligned = report.shots.length === scenes.length;
+  if (!aligned) report.shots = scenes.map((x, i) => ({ n: i + 1, shot: x.type }));
+  const places = capture.pages ? await director.placesOf(capture, j.dir).catch(() => []) : [];
+
+  // 2. Plan: one AI call with the request and the report.
+  const { directByRequest } = await import("./src/script/index.js");
+  const prompt = director.directorPrompt({ request, at: aligned ? at : null, report, places, scenes, settings, choices, brand: j.brandKit?.name || j.brand?.name || "" });
+  const got = await directByRequest(prompt, { writer: j.options?.writer, ollamaModel: j.options?.ollamaModel, log }).catch((e) => (console.error(e), null));
+  const fixes = aligned ? director.autoFixes(report, places) : [];
+  if (!got && !fixes.length) return res.status(503).json({ error: "This needs an AI writer. Add a free key in AI keys, or try again in a minute." });
+  const out = got?.out || { summary: "", scenes: [], settings: {} };
+
+  // 3. Check every change.
+  const clean = (t, max) => humanize(noDashes(String(t).replace(/["“”]/g, "").trim())).slice(0, max);
+  const placeOk = new Map(places.map((p) => [p.id, p]));
+  const SHOTS = new Set(["browser", "focus", "split", "montage", "statement", "phone"]);
+  const byN = new Map();
+  for (const c of Array.isArray(out.scenes) ? out.scenes : []) {
+    const n = Number(c?.n);
+    if (!Number.isInteger(n) || n < 1 || n > scenes.length || byN.has(n)) continue;
+    const cur = scenes[n - 1];
+    const ch = { n };
+    if (c.remove === true) ch.remove = true;
+    if (typeof c.voiceover === "string" && c.voiceover.trim() && clean(c.voiceover, 600) !== cur.voiceover) ch.voiceover = clean(c.voiceover, 600);
+    if (typeof c.headline === "string" && c.headline.trim() !== cur.headline) ch.headline = clean(c.headline, 80).replace(/\.$/, ""); // headlines carry no full stop
+    if (Number.isInteger(c.extraSeconds) && c.extraSeconds >= 0 && c.extraSeconds <= 3 && c.extraSeconds !== cur.hold) ch.hold = c.extraSeconds;
+    // Picture changes only on shots that are pictures of the site (not title or end cards).
+    const web = director.WEB_SHOTS.has(cur.type) || cur.type === "statement" || cur.type === "stat";
+    if (aligned && web) {
+      if (c.place && placeOk.has(c.place)) Object.assign(ch, { page: placeOk.get(c.place).page, section: placeOk.get(c.place).section });
+      if (c.shot && SHOTS.has(c.shot) && c.shot !== cur.type && (c.shot !== "phone" || capture.mobile)) ch.type = c.shot;
+      if (c.still === true) ch.still = true;
+      if (c.noPointer === true) ch.noPointer = true;
+    }
+    if (Object.keys(ch).length > 1) byN.set(n, ch);
+  }
+  // Measured problems are fixed even when the AI didn't mention them.
+  for (const f of fixes) byN.set(f.n, { ...f, ...(byN.get(f.n) || {}), still: true, noPointer: true });
+  const changes = [...byN.values()].sort((a, b) => a.n - b.n);
+  // Never remove every scene.
+  if (changes.filter((c) => c.remove).length >= scenes.length) changes.forEach((c) => delete c.remove);
+  const set = {};
+  for (const [k, v] of Object.entries(out.settings || {})) {
+    if (!choices[k] || v == null) continue;
+    const val = String(v);
+    if (choices[k].some((c) => c.id === val) && val !== settings[k]) set[k] = val;
+  }
+  const picture = changes.some((c) => c.still || c.noPointer || c.page || c.type);
+  const nothing = !changes.length && !Object.keys(set).length;
+  const autoOnly = !got && fixes.length;
+  log(`[dev] AI box: ${changes.length} shot change(s), ${Object.keys(set).length} setting(s), ${fixes.length} measured fix(es)${got ? ` by ${got.by}` : ", no AI"}`);
+  res.json({
+    summary: autoOnly ? "Replaced the shots that came out blank with pictures of the site" : clean(out.summary || "", 300) || (nothing ? "" : "Done"),
+    cantDo: out.cantDo ? clean(out.cantDo, 300) : "",
+    scenes: changes,
+    settings: set,
+    picture,
+  });
 }));
 
 // Short sample so people can audition a voice (with effect + pitch) before generating.
@@ -1082,7 +1321,7 @@ app.post("/api/auth/delete-account", requireUser, async (req, res) => {
 
 // ---------- Sign in with Google ----------
 // Off (and the button stays hidden) until GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set in .env.
-const GOOGLE_COOKIE = "sitereel_google";
+const GOOGLE_COOKIE = "tourcut_google";
 const googleKeys = () => ({ id: (process.env.GOOGLE_CLIENT_ID || "").trim(), secret: (process.env.GOOGLE_CLIENT_SECRET || "").trim() });
 const googleReady = () => !!(googleKeys().id && googleKeys().secret);
 const googleRedirectUrl = (req) => (process.env.GOOGLE_REDIRECT_URL || "").trim() || `${req.protocol}://${req.get("host")}/auth/google/callback`;
@@ -1408,6 +1647,11 @@ for (const j of [...jobs.values()].filter((x) => x.storyboard?.scenes && x.story
 // Pick up videos the last run didn't finish (server restart, crash, sleep).
 for (const j of interrupted.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""))) {
   const kind = j.runKind || (j.storyboard && j.video ? "produce" : "full");
+  if (j.stopRequested) {
+    await afterStop(j, kind);
+    persist(j).catch(() => {});
+    continue;
+  }
   const resumable = (j.resumes || 0) < 2 && (kind === "full" || existsSync(path.join(j.dir, "capture.json")));
   if (!resumable) {
     j.status = j.video ? "done" : "failed";

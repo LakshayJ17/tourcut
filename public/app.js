@@ -27,14 +27,17 @@ let renderedKey = "";
 
 // ---------- options state (remembered between visits) ----------
 const DEFAULTS = { review: true, preset: "", aiDirect: true, sfx: true, live: true, length: 60, tone: "confident", writer: "auto", notes: "", format: "16:9", style: "dynamic", captionStyle: "karaoke", voice: "orig:aria", voiceFx: "natural", pitch: 0, speed: 1, music: "auto", fps: 30, resolution: "1080", quality: "high" };
-const opt = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("sitereel:opts") || "{}") };
+// Saved choices; "sitereel:opts" is the name from before the rename, read once and moved.
+if (!localStorage.getItem("tourcut:opts") && localStorage.getItem("sitereel:opts")) localStorage.setItem("tourcut:opts", localStorage.getItem("sitereel:opts"));
+localStorage.removeItem("sitereel:opts");
+const opt = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("tourcut:opts") || "{}") };
 // Settings the studio no longer offers: every video is 30 fps, high quality, filmed live,
 // at 1080p or 4K, in an unblended voice at its natural pitch.
 Object.assign(opt, { fps: 30, quality: "high", live: true, pitch: 0 });
 if (!["1080", "2160"].includes(String(opt.resolution))) opt.resolution = Number(opt.resolution) > 1440 ? "2160" : "1080";
 if (String(opt.voice).startsWith("mix:")) opt.voice = DEFAULTS.voice;
 const saveOpt = () => {
-  localStorage.setItem("sitereel:opts", JSON.stringify(opt));
+  localStorage.setItem("tourcut:opts", JSON.stringify(opt));
   summary();
 };
 
@@ -168,6 +171,8 @@ async function init() {
   $("#side-bg").addEventListener("click", () => sideOpen(false));
   window.addEventListener("popstate", route);
   $("#rerender").addEventListener("click", rerender);
+  $("#stop-btn").addEventListener("click", stopJob);
+  initAI();
   initBrand();
   initPreview();
   initVersions();
@@ -660,6 +665,44 @@ async function retryJob(job) {
   }
 }
 
+// Stop a video that's waiting or being made (started by mistake, wrong settings...).
+async function stopJob() {
+  if (!lastJob) return;
+  const b = $("#stop-btn");
+  b.disabled = true;
+  b.textContent = "Stopping…";
+  try {
+    const r = await api(`/api/jobs/${lastJob.id}/stop`, { method: "POST" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "Couldn't stop it");
+    loadGallery();
+    refreshMe();
+  } catch (e) {
+    toast(e.message, true);
+    b.disabled = false;
+    b.textContent = "Stop";
+  }
+}
+
+// Start a stopped video again, same link and settings.
+async function restartJob(job) {
+  const b = $("#restart");
+  b.disabled = true;
+  b.textContent = "Starting…";
+  try {
+    const r = await api(`/api/jobs/${job.id}/restart`, { method: "POST" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "Couldn't start it again");
+    $("#shots").innerHTML = "";
+    loadGallery();
+    refreshMe();
+  } catch (e) {
+    toast(e.message, true);
+    b.disabled = false;
+    b.textContent = "Start again";
+  }
+}
+
 // ---------- studio ----------
 function openStudio(id, push = true) {
   sideOpen(false);
@@ -759,9 +802,14 @@ function update(job) {
   const working = $("#working");
   const player = $("#player");
   $("#review-note").hidden = !review;
-  if (busy || review || job.status === "failed" || !job.video) {
+  const stopped = job.status === "stopped";
+  if (busy || review || stopped || job.status === "failed" || !job.video) {
     working.hidden = false;
     working.classList.toggle("failed", job.status === "failed");
+    working.classList.toggle("stopped", stopped);
+    $("#stop-btn").hidden = !busy;
+    $("#stop-btn").disabled = !!job.stopRequested;
+    $("#stop-btn").textContent = job.stopRequested ? "Stopping…" : "Stop";
     working.classList.toggle("review", review);
     const p = Math.round((job.progress || 0) * 100);
     $("#bar").style.width = `${p}%`;
@@ -769,6 +817,11 @@ function update(job) {
       $("#pct").textContent = "";
       $("#log").innerHTML = `<div class="fail-title">Your script is ready</div><p>Read it through and change anything you like. The video is made from it when you're happy.</p><div class="fail-actions"><button type="button" class="btn tally" id="approve-big">Make the video <span class="arrow">→</span></button></div>`;
       $("#approve-big").onclick = rerender;
+    } else if (stopped) {
+      $("#pct").textContent = "";
+      $("#log").innerHTML = `<div class="fail-title">Stopped</div><p>Nothing was made. Start it again, or change the settings first.</p><div class="fail-actions"><button type="button" class="btn tally" id="restart">Start again</button><button type="button" class="btn ghost-light" id="retry-edit">Change settings</button></div>`;
+      $("#restart").onclick = () => restartJob(job);
+      $("#retry-edit").onclick = () => { showCreate(); $("#url").value = job.url; $("#url").focus(); };
     } else if (job.status === "failed") {
       $("#pct").textContent = "";
       $("#log").innerHTML = `<div class="fail-title">Couldn't finish this one</div><p>${esc(job.error || "Something went wrong while making this video.")}</p><div class="fail-actions"><button type="button" class="btn tally" id="retry">Try again</button><button type="button" class="btn ghost-light" id="retry-edit">Change settings</button></div>`;
@@ -1104,7 +1157,7 @@ function askToNotify() {
 function notifyReady(j) {
   const name = j.brand?.name || j.title || "Your video";
   const msg = { done: [`${name} is ready`, "Your video has finished. Click to watch it."], review: [`The script for ${name} is ready`, "Read it, make any changes, then make the video."], failed: [`${name} couldn't be finished`, "Open Tourcut to see what happened."] }[j.status];
-  if (!msg) return;
+  if (!msg || j.stoppedAt) return; // the person stopped it themselves
   if (j.id !== current || document.hidden) {
     if ("Notification" in window && Notification.permission === "granted") {
       const n = new Notification(msg[0], { body: msg[1], tag: j.id });
@@ -1126,12 +1179,122 @@ const collectScenes = () =>
     section: $(".f-part", c) ? Number($(".f-part", c).value) : Number(c.dataset.section) || 0,
     hold: Number($(".f-hold", c)?.value || 0),
     ...($(".f-cta", c) ? { cta: $(".f-cta", c).value } : {}),
+    ...(c.dataset.still ? { still: true } : {}),
+    ...(c.dataset.noPointer ? { noPointer: true } : {}),
   }));
 const collectOptions = () => ({
   voice: $("#rr-voice").value, voiceFx: $("#rr-fx").value, format: $("#rr-format").value, style: $("#rr-style").value, music: $("#rr-music").value, tone: $("#rr-tone").value,
   resolution: $("#rr-resolution").value, speed: Number($("#rr-speed").value), captions: $("#rr-captions").value !== "off",
   captionStyle: $("#rr-captions").value === "off" ? "pill" : $("#rr-captions").value, sfx: $("#rr-sfx").value === "true",
 });
+
+// ---------- ask AI ----------
+// A change written in plain words ("shorter", "calmer voice", "square") is applied to the
+// script cards and the Style settings, like hand edits: nothing is made until the person
+// makes the new version, and Undo puts back what the AI changed.
+const AI_FIELDS = { voice: "#rr-voice", voiceFx: "#rr-fx", tone: "#rr-tone", music: "#rr-music", style: "#rr-style", format: "#rr-format", speed: "#rr-speed", captions: "#rr-captions", sfx: "#rr-sfx", resolution: "#rr-resolution" };
+const AI_SETTING_NAME = { voice: "voice", voiceFx: "voice style", tone: "tone", music: "music", style: "editing", format: "format", speed: "voice pace", captions: "captions", sfx: "sound effects", resolution: "sharpness" };
+let aiUndo = null;
+function setCard(card, f) {
+  // Picture changes: the kind of shot, which part of the site, still picture, no pointer.
+  if (f.type != null && $(".f-type", card)) {
+    $(".f-type", card).value = f.type;
+    $(".f-type", card).dispatchEvent(new Event("change"));
+  }
+  if (f.page != null && $(".f-page", card)) {
+    $(".f-page", card).value = f.page;
+    $(".f-page", card).dispatchEvent(new Event("change"));
+  }
+  if (f.section != null && $(".f-part", card)) $(".f-part", card).value = String(f.section);
+  for (const k of ["still", "noPointer"]) if (f[k] != null) f[k] ? (card.dataset[k] = "1") : delete card.dataset[k];
+  if (f.voiceover != null) $(".f-vo", card).value = f.voiceover;
+  if (f.headline != null) $(".f-headline", card).value = f.headline;
+  if (f.hold != null) $(".f-hold", card).value = String(f.hold);
+  if (f.removed != null) card.classList.toggle("removed", f.removed);
+  const ta = $(".f-vo", card);
+  ta.style.height = "auto";
+  ta.style.height = ta.scrollHeight + "px";
+}
+async function askAI() {
+  const request = $("#ai-ask").value.trim();
+  if (!request || !current) return $("#ai-ask").focus();
+  const cards = $$("#scenes .scene-card:not(.removed)");
+  const btn = $("#ai-apply");
+  btn.disabled = true;
+  btn.textContent = "Working…";
+  $("#ai-note").textContent = "";
+  $("#ai-note").classList.remove("bad");
+  const slow = setTimeout(() => ($("#ai-note").textContent = "The AI is busy right now, so this is taking a little longer…"), 10000);
+  try {
+    const settings = Object.fromEntries(Object.entries(AI_FIELDS).map(([k, sel]) => [k, $(sel).value]));
+    // The moment the person is looking at in the player, so "this shot" can be found.
+    const at = $("#player").src && $("#player").currentTime > 0 ? $("#player").currentTime : null;
+    const r = await api(`/api/jobs/${current}/ai-edit`, { method: "POST", body: JSON.stringify({ request, scenes: collectScenes(), settings, at }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "Couldn't do that. Try again.");
+    clearTimeout(slow);
+    if (!j.scenes.length && !Object.keys(j.settings).length) {
+      $("#ai-note").textContent = j.cantDo || j.summary || "Nothing to change for that. Try saying it another way.";
+      return;
+    }
+    // what to put back on Undo
+    aiUndo = {
+      cards: j.scenes.map((c) => {
+        const card = cards[c.n - 1];
+        return { card, was: { voiceover: $(".f-vo", card).value, headline: $(".f-headline", card).value, hold: $(".f-hold", card).value, removed: false, dirty: card.classList.contains("dirty"), edited: card.dataset.edited, type: $(".f-type", card)?.value, page: $(".f-page", card)?.value, section: $(".f-part", card)?.value, still: !!card.dataset.still, noPointer: !!card.dataset.noPointer } };
+      }),
+      settings: Object.fromEntries(Object.keys(j.settings).map((k) => [k, $(AI_FIELDS[k]).value])),
+    };
+    for (const c of j.scenes) {
+      const card = cards[c.n - 1];
+      if (!card) continue;
+      setEditing(card, false);
+      setCard(card, { ...c, removed: c.remove ? true : undefined });
+      card.classList.add("dirty");
+      if (!c.remove) card.dataset.edited = "1";
+    }
+    for (const [k, v] of Object.entries(j.settings)) $(AI_FIELDS[k]).value = v;
+    updateRerenderLabel();
+    const what = Object.keys(j.settings).map((k) => AI_SETTING_NAME[k]);
+    $("#ai-note").innerHTML = `${esc(j.summary)}${what.length ? ` <span class="muted">(Changed ${esc(what.join(", "))} in Style.)</span>` : ""}${j.cantDo ? ` <span class="muted">${esc(j.cantDo)}</span>` : ""} <button type="button" class="linkish" id="ai-undo">Undo</button>`;
+    $("#ai-undo").onclick = undoAI;
+    $("#ai-ask").value = "";
+    if (j.scenes.length) showTab("script");
+    // Picture fixes can't be checked by reading the script: the new version is made right away.
+    if (j.picture) {
+      $("#ai-note").innerHTML = `${esc(j.summary)}. <span class="muted">Making a new version with the fix.</span>`;
+      aiUndo = null;
+      await rerender();
+    }
+  } catch (e) {
+    $("#ai-note").textContent = e.message;
+    $("#ai-note").classList.add("bad");
+  } finally {
+    clearTimeout(slow);
+    btn.disabled = false;
+    btn.textContent = "Apply";
+  }
+}
+function undoAI() {
+  if (!aiUndo) return;
+  for (const { card, was } of aiUndo.cards) {
+    if (!card.isConnected) continue;
+    setCard(card, was);
+    card.classList.toggle("dirty", was.dirty);
+    if (was.edited) card.dataset.edited = was.edited;
+    else card.removeAttribute("data-edited");
+  }
+  for (const [k, v] of Object.entries(aiUndo.settings)) $(AI_FIELDS[k]).value = v;
+  aiUndo = null;
+  updateRerenderLabel();
+  $("#ai-note").textContent = "Put back as it was";
+}
+function initAI() {
+  $("#ai-apply").addEventListener("click", askAI);
+  $("#ai-ask").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) (e.preventDefault(), askAI());
+  });
+}
 
 // ---------- brand kit ----------
 // Name, accent colour and logo for this video (instead of what was read from the site),
@@ -1322,6 +1485,8 @@ async function rerender() {
   renderedKey = "";
   $("#player").pause();
   $("#scenes").dataset.brand = "";
+  aiUndo = null;
+  $("#ai-note").textContent = "";
   if (first) askToNotify();
   toast(first ? "Making your video" : "Making a new version with your changes");
 }
@@ -1449,6 +1614,7 @@ async function loadGallery() {
         : j.status === "queued" ? [`Up next${left}`, "busy"]
         : j.status === "review" ? ["Script ready to check", "review"]
         : j.status === "failed" ? ["Couldn't finish", "failed"]
+        : j.status === "stopped" ? ["Stopped", "stopped"]
         : [`${j.duration ? fmtTime(j.duration) : ""} · ${j.options?.format || ""} · ${new Date(j.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`.replace(/^ · /, ""), ""];
       return `<a class="item ${state[1]}" href="/app/v/${j.id}" data-id="${j.id}">
         <span class="it-thumb" style="${thumb ? `background-image:url('${thumb}')` : ""}"></span>

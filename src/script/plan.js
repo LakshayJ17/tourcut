@@ -40,7 +40,7 @@ export function planShots(capture, opts = {}) {
       cands.push({ page: p, sec: s, idx, score, order: cands.length });
     });
   }
-  const budget = L <= 35 ? 2 : L <= 50 ? 3 : L <= 75 ? 4 : 6;
+  const budget = L <= 35 ? 2 : L <= 50 ? 3 : L <= 75 ? 4 : L <= 100 ? 6 : 8;
   let chosen = cands.sort((a, b) => b.score - a.score).slice(0, budget);
   // At most one feed shot.
   const feeds = chosen.filter((c) => c.sec.kind === "feed");
@@ -65,7 +65,9 @@ export function planShots(capture, opts = {}) {
     slots.push({ purpose: s.kind === "feed" ? "feed" : "feature", type, page: c.page.id, section: c.idx, sec: s });
   });
 
-  if (capture.mobile && L >= 45) {
+  // The phone shot only when the site itself talks about being used on a phone.
+  const aboutPhones = capture.pages.some((p) => /\b(mobile|ios|android|app store|google play|on the go|your phone|smartphone)\b/i.test(p.bodyText || ""));
+  if (capture.mobile && L >= 45 && aboutPhones) {
     const m = { purpose: "mobile", type: "phone", page: home.id, section: 0 };
     if (variant === 2 && slots.length > 4) slots.splice(slots.length - 1, 0, m);
     else slots.push(m);

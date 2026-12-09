@@ -486,7 +486,8 @@ function buildScene(s, imgs, ghost) {
     const titled = s.type === "browser" && !!s.headline;
     const L = browserLayout(titled ? "titled" : "full");
     const B = makeBrowser(cam, L, img, domain);
-    B.vp._probe = (lt) => ({ img, x: 0, y: (s.scroll || [0, 0])[1], w: page.width, h: 900, pw: page.width });
+    // Where the camera starts and ends on the page: both must show something.
+    B.vp._probes = () => [...new Set(s.scroll || [0])].map((y) => ({ img, x: 0, y, w: page.width, h: 900, pw: page.width, mid: true }));
     let titleWords = [], marker = () => {}, titleEl = null;
     if (titled) {
       const title = titleEl = el("div", "txt", cam, { left: px(L.x), top: px(LAND ? (L.y - 92 * u) : L.y - 130 * u), right: px(W - L.x - L.w), fontSize: px((LAND ? 52 : 58) * u * (s.textScale || 1)), fontWeight: 650, letterSpacing: "-0.03em", color: theme.fg, whiteSpace: LAND ? "nowrap" : "normal", lineHeight: 1.08 });
@@ -543,7 +544,8 @@ function buildScene(s, imgs, ghost) {
         const k = [{ t: 0, x: L.x + L.w * 0.7, y: L.y + L.bar + L.vpH * 0.62 }];
         hovPts.forEach((p, i) => k.push({ t: hovAt(d)[i], x: p.x, y: p.y }));
         if (s.cursor) { const tgt = toFrame(s.cursor.x, s.cursor.y, s1); k.push({ t: bt.arrive ?? d * 0.74, x: tgt.x, y: tgt.y }); }
-        else if (!hovPts.length) k.push({ t: d * 0.5, x: L.x + L.w * 0.68, y: L.y + L.bar + L.vpH * 0.6 }, { t: d * 0.74, x: punch.x, y: punch.y });
+        // Nothing to click or point at: the pointer rests to the side instead of landing on text.
+        else if (!hovPts.length) k.push({ t: d, x: L.x + L.w * 0.72, y: L.y + L.bar + L.vpH * 0.64 });
         return k;
       };
       if (s.cursor) clickAt = (d) => bt.click ?? d * 0.8;
@@ -857,18 +859,26 @@ window.__inspect = function (i) {
     const sh = Math.min(pr.h * k, pr.img.naturalHeight - pr.y * k);
     if (pr.x < 0 || pr.y < 0 || sh <= 4) return true;
     cx.clearRect(0, 0, 48, 30);
-    cx.drawImage(pr.img, pr.x * k, pr.y * k, pr.w * k, sh, 0, 0, 48, 30);
+    // A website view is judged by its middle (a sticky header alone doesn't make it a picture).
+    const [fx, fy, fw, fh] = pr.mid ? [0.08, 0.14, 0.84, 0.72] : [0, 0, 1, 1];
+    cx.drawImage(pr.img, (pr.x + pr.w * fx) * k, pr.y * k + sh * fy, pr.w * fw * k, sh * fh, 0, 0, 48, 30);
     const d = cx.getImageData(0, 0, 48, 30).data;
-    let sum = 0, sq = 0, n = 0;
-    for (let j = 0; j < d.length; j += 4) { const l = 0.2126 * d[j] + 0.7152 * d[j + 1] + 0.0722 * d[j + 2]; sum += l; sq += l * l; n++; }
-    const mean = sum / n;
-    return Math.sqrt(Math.max(0, sq / n - mean * mean)) < 5;
+    // Blank = almost every pixel is close to the typical colour (same test as src/blank.js).
+    const lum = [];
+    for (let j = 0; j < d.length; j += 4) lum.push(0.2126 * d[j] + 0.7152 * d[j + 1] + 0.0722 * d[j + 2]);
+    if (!pr.mid) {
+      // Cards: nearly no variation at all (a plain card with a little text still counts as a picture).
+      const mean = lum.reduce((a, b) => a + b, 0) / lum.length;
+      return Math.sqrt(lum.reduce((a, l) => a + (l - mean) ** 2, 0) / lum.length) < 5;
+    }
+    const med = [...lum].sort((a, b) => a - b)[lum.length >> 1];
+    return lum.filter((l) => Math.abs(l - med) <= 10).length / lum.length >= 0.985;
   };
   const cards = [...sc.root.querySelectorAll(".card")].filter((c) => c._probe);
   const empty = cards.map((c, k) => (blank(c._probe()) ? k : -1)).filter((k) => k >= 0);
   if (empty.length) issues.push({ kind: "blank-cards", cards: empty, total: cards.length });
   const vp = sc.root.querySelector(".vp");
-  if (vp && vp._probe && blank(vp._probe())) issues.push({ kind: "blank-view" });
+  if (vp && vp._probes && vp._probes().some(blank)) issues.push({ kind: "blank-view" });
   return issues;
 };
 

@@ -1,4 +1,5 @@
 // End-to-end pipeline: capture → script → voice → music → render → mix.
+import { isBlank } from "./blank.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -36,7 +37,7 @@ export async function runJob(job, ctx) {
   // 1. Capture
   stage("capture", 0.02);
   const capture = await captureSite(job.url, dir, {
-    maxPages: Number(opts.length) >= 60 ? 3 : 2,
+    maxPages: Number(opts.length) >= 120 ? 4 : Number(opts.length) >= 60 ? 3 : 2,
     log,
     onShot: (f) => {
       job.shots = [...(job.shots || []), f];
@@ -317,7 +318,7 @@ export async function keepVersion(job, at) {
 // Finds and fixes what would look broken, up to three rounds:
 //  - text running off the frame: that scene's text is set smaller
 //  - blank cards in a showcase: those cards are dropped; with fewer than two left, it becomes a tour of the section
-//  - a blank website view: the shot moves to the top of the page
+//  - a blank website view: the shot moves to the nearest part of the page with something on it
 export async function checkAndRepair(timeline, capture, dir, log) {
   const sectionsOf = (pageId) => {
     const page = capture.pages.find((p) => p.id === pageId) || capture.pages[0];
@@ -349,16 +350,34 @@ export async function checkAndRepair(timeline, capture, dir, log) {
           if (keep.length >= 2) sc.items = keep;
           else toTour(sc, sectionsOf(sc.page), capture);
         }
-        if (is.kind === "blank-view") {
-          const { page, sections } = sectionsOf(sc.page);
-          sc.section = 0;
-          for (const k of ["focal", "cursor", "focus", "action", "actionAt"]) delete sc[k];
-          Object.assign(sc, geometryFor(sc, page, sections[0], capture));
-        }
+        if (is.kind === "blank-view") await showSomething(sc, sectionsOf(sc.page), capture, dir, log);
       }
     }
   }
   log("[dev] Automatic check: some issues remain after three rounds");
+}
+// A website view came out blank: move the shot to the nearest section of the page that
+// has something on it (after the current one first, then before). If the whole page is
+// blank, the line plays over a text shot instead.
+async function showSomething(sc, { page, sections }, capture, dir, log) {
+  const at = Math.max(0, Math.min(sections.length - 1, Number(sc.section) || 0));
+  const order = [...sections.keys()].filter((i) => i !== at).sort((a, b) => (a > at) - (b > at) || Math.abs(a - at) - Math.abs(b - at)).reverse();
+  const H = page.height || 1;
+  for (const i of order) {
+    const sec = sections[i];
+    const h = Math.min(sec.h, 900);
+    const crop = [0.08, Math.min(1, (sec.y + h * 0.14) / H), 0.84, Math.min(1, (h * 0.72) / H)];
+    if (await isBlank(path.join(dir, page.image), crop)) continue;
+    sc.section = i;
+    for (const k of ["focal", "cursor", "focus", "action", "actionAt", "hovers"]) delete sc[k];
+    Object.assign(sc, geometryFor(sc, page, sec, capture));
+    log(`[dev] Check: ${sc.id} moved to section ${i}, which has something on it`);
+    return;
+  }
+  log(`[dev] Check: ${sc.id} has no visible section; using a text shot`);
+  sc.type = "statement";
+  sc.headline = String(sc.headline || sc.voiceover || "").split(/[,.;:!?]/)[0].split(/\s+/).slice(0, 5).join(" ");
+  for (const k of ["focal", "cursor", "focus", "action", "actionAt", "hovers", "scroll"]) delete sc[k];
 }
 function toTour(sc, { page, sections }, capture) {
   sc.type = "browser";

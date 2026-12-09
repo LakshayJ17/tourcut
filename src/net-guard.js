@@ -42,7 +42,35 @@ export async function assertPublicUrl(href) {
 }
 
 // Every request a capture browser context makes goes through this check.
+// Runs inside every page Tourcut opens. Sites often pop up a "book a demo" / newsletter
+// form after a few seconds or some scrolling; it would cover the product in screenshots
+// and footage, so any pop-up that asks for contact details is hidden as soon as it shows.
+function hideLeadPopups() {
+  const sweep = () => {
+    const forms = document.querySelectorAll("form, [role=dialog], dialog[open], [aria-modal=true]");
+    for (const el of forms) {
+      const asks = el.querySelector("input[type=email], input[type=tel], input[autocomplete*=email], input[autocomplete*=tel], input[name*=phone i], input[name*=email i]");
+      if (!asks) continue;
+      // The pop-up itself: the outermost fixed (or dialog) box around the form.
+      let box = null;
+      for (let n = el; n && n !== document.body; n = n.parentElement) {
+        const p = getComputedStyle(n).position;
+        if (p === "fixed" || n.matches("[role=dialog], dialog, [aria-modal=true]")) box = n;
+      }
+      if (box && box.style.display !== "none") {
+        box.style.setProperty("display", "none", "important");
+        document.documentElement.style.overflow = "";
+        document.body.style.overflow = "";
+      }
+    }
+  };
+  const start = () => setInterval(sweep, 250);
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
+}
+
 export async function guardContext(ctx) {
+  await ctx.addInitScript(hideLeadPopups).catch(() => {});
   if (privateAllowed()) return;
   await ctx.route("**/*", async (route) => {
     let u;

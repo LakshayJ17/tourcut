@@ -118,7 +118,7 @@ export async function processVoice(inFile, outFile, { fx = "natural", pitch = 0 
 
 // Exponentially decaying noise that gets darker as it decays, like a real room.
 async function impulseResponse({ rt, predelay = 0.01, damp = 5000 }) {
-  const dir = path.join(os.tmpdir(), "sitereel-ir");
+  const dir = path.join(os.tmpdir(), "tourcut-ir");
   const file = path.join(dir, `ir-${rt}-${predelay}-${damp}.wav`);
   if (existsSync(file)) return file;
   await fs.mkdir(dir, { recursive: true });
@@ -418,7 +418,7 @@ export const localStandIn = (voice) => (/Kore|Aoede|Sulafat|Despina|Leda|Zephyr|
 
 // Pitch-preserving tempo change via ffmpeg (atempo).
 async function timeStretch(samples, factor) {
-  const tmp = path.join(os.tmpdir(), `sitereel-ts-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const tmp = path.join(os.tmpdir(), `tourcut-ts-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   await fs.writeFile(`${tmp}-in.wav`, encodeWav(samples, SR));
   await runFF(["-y", "-v", "error", "-i", `${tmp}-in.wav`, "-af", `atempo=${factor.toFixed(4)}`, "-ar", String(SR), "-ac", "1", "-c:a", "pcm_s16le", "-bitexact", "-map_metadata", "-1", `${tmp}-out.wav`]);
   const b = await fs.readFile(`${tmp}-out.wav`);
@@ -560,7 +560,7 @@ export function encodeWav(samples, rate) {
 
 function sayToSamples(text, voice, speed) {
   return new Promise(async (resolve, reject) => {
-    const tmp = `${os.tmpdir()}/sitereel-say-${process.pid}-${Date.now()}.aiff`;
+    const tmp = `${os.tmpdir()}/tourcut-say-${process.pid}-${Date.now()}.aiff`;
     const say = spawn("say", ["-v", voice, "-r", String(Math.round(175 * speed)), "-o", tmp, text]);
     say.on("error", reject);
     say.on("close", (code) => {

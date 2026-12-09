@@ -112,16 +112,24 @@ export async function renderFrames(timeline, assetsDir, outFile, { fps = 30, sca
     ]);
     let ffErr = "";
     ff.stderr.on("data", (d) => (ffErr += d));
+    ff.stdin.on("error", () => {}); // a killed encoder closes its input; the close handler reports it
     const closed = new Promise((res, rej) => ff.on("close", (c) => (c === 0 ? res() : rej(new Error(`ffmpeg: ${ffErr}`)))));
-    for (let f = from; f < to; f++) {
-      await page.evaluate((t) => window.__seek(t), f / fps);
-      if (careful) await page.evaluate(() => new Promise((r) => setTimeout(r, 40)));
-      const buf = await grab();
-      if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once("drain", r));
-      if (!careful) {
-        done[w] = f - from + 1;
-        if (f % 10 === 0) onProgress(done.reduce((a, b) => a + b, 0) * 0.97 / total);
+    try {
+      for (let f = from; f < to; f++) {
+        await page.evaluate((t) => window.__seek(t), f / fps);
+        if (careful) await page.evaluate(() => new Promise((r) => setTimeout(r, 40)));
+        const buf = await grab();
+        if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once("drain", r));
+        if (!careful) {
+          done[w] = f - from + 1;
+          if (f % 10 === 0) onProgress(done.reduce((a, b) => a + b, 0) * 0.97 / total);
+        }
       }
+    } catch (e) {
+      // Stopped or failed part-way: don't leave the encoder waiting for frames.
+      closed.catch(() => {});
+      ff.kill("SIGKILL");
+      throw e;
     }
     ff.stdin.end();
     await closed;

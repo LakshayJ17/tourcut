@@ -66,7 +66,7 @@ const briefSchema = (direct, tones) => {
         voice: { type: "string", enum: VOICE_CHOICES().map((v) => v.id) },
         voice_effect: { type: "string", enum: FX_CHOICES },
         editing: { type: "string", enum: ["dynamic", "smooth"] },
-        captions: { type: "string", enum: ["karaoke", "bold", "pill"] },
+        captions: { type: "string", enum: ["karaoke", "bold"] },
         why: { type: "string" },
       },
     };
@@ -120,10 +120,11 @@ YOUR JOB
 
 RULES FOR SHOTS
 - What the viewer sees must match what the line says, at that moment. A line about the problem, the old way, or life before the product never plays over the product's own pages: use STATEMENT for it. A line about a number uses STAT (only real numbers from the site). A line about a feature plays over the section that shows that feature.
+- Cover what matters before anything else: every MUST COVER feature first, then the rest of the story. Showing the same section twice is a last resort, only when nothing else is left to show.
 - Make this video's shape fit THIS product. Don't fall into the same sequence every time (tours, cards, phone, end). Mix website shots with STATEMENT and STAT where they help, and skip shots that add nothing.
 - THE OPENING is the one fixed thing, in purpose, never in wording: the first shot is always a STATEMENT that names one small, specific, everyday problem this customer has, which this product solves. One short sentence in the customer's own words, something they'd nod at. No product name, no question, no "tired of". Keep it small: one line, about five seconds. The second shot is the turn: it brings in the product by name as the way out and puts it on screen. Don't spend a second shot on the problem.
 - END must be the last shot. TITLE (logo card) is optional: use it right after the opening problem line as the turn into the product, or skip it when the story moves faster without it. Never open on it.
-- MOBILE shows the site resizing from desktop to a phone. Use it when you talk about using it on the go.
+- MOBILE shows the site resizing from desktop to a phone, then scrolling on the phone. It is optional: use it only when using the product on a phone is part of this story (the site talks about its app, mobile use, or people on the move). Most videos should not have it. When you do use it, use it once, never as the first two shots or the last, and its line must be about using it on a phone, not a generic "works on mobile".
 - Pick a camera for each website shot: "tour" (browser scrolling through the real page), "zoom" (push in on the section), "split" (section next to its bullet points, only if it has bullets), "cards" (floating cards, only for sections with item cards). Choose the camera that shows THAT line best. Mix cameras; avoid the same camera twice in a row; "cards" at most once.
 - A line that describes doing something on the site (typing, searching, clicking, pressing a button, asking a question) plays over a "tour" shot of a section that "can use" that control, with "action" set to it, so the viewer watches it happen.
 - A feed/list of posts, articles or products: talk about what the feed gives the viewer. Never name or summarize an individual item.
@@ -157,6 +158,7 @@ HOW TO WRITE
 - No exclamation marks. No emoji. Never use em dashes (—) or en dashes (–); use commas or full stops.
 - Never use: ${BANNED.join(", ")}.
 - Never read a web address aloud; it's shown on the end card. Say the product's name instead.
+- Say well-known abbreviations the way people say them (AI, PDF, SEO, CRM, API), never spelled out in full.
 - Only claim speeds, numbers and results the site states, worded the same way (if the site says "about 15 minutes", never say "in seconds").
 - Delivery: for every line, a 3 to 8 word acting note for the narrator, like a director would give: the feeling and how to say it ("curious, leaning in", "quick, a little wry", "warm, slowing down on the payoff", "proud but understated", "brisk and matter-of-fact"). Follow the story's emotional arc so the read rises and falls; never repeat the same note.
 - Headlines: 2–5 words of on-screen text that add to the voiceover (not a copy of it, not the site's heading). Use "" for TITLE and END.`;
@@ -173,7 +175,7 @@ export function shotCatalog(capture) {
       const isFeed = s.kind === "feed";
       if (!isFeed && s.kind !== "hero" && (!s.heading || s.heading.length > 140)) return;
       if (!isFeed && s.kind !== "hero" && (!s.text || s.text.length < 20) && (s.items || []).length < 3) return;
-      if (n >= 14) return;
+      if (n >= 18) return;
       const id = `S${++n}`;
       let where = "homepage";
       try {
@@ -185,13 +187,13 @@ export function shotCatalog(capture) {
       const extras = [cleanBullets(s).length >= 2 ? "has bullets" : "", cards >= 3 ? `has ${cards} item cards` : "", ctrls ? `can use: ${ctrls}` : ""].filter(Boolean).join(", ");
       const desc = isFeed
         ? `${where}: a live feed of ${s.itemNoun || "posts"} ("${s.heading}"). Content by users/editors; never name an item.`
-        : `${where}${s.kind === "hero" ? " (hero, top of page)" : ""}: "${s.heading}". ${String(s.text || "").slice(0, 260)}`;
+        : `${where}${s.kind === "hero" ? " (hero, top of page)" : ""}: "${s.heading}". ${String(s.text || "").slice(0, 700)}${(s.items || []).length ? ` Cards: ${s.items.map((it) => it.title).filter(Boolean).slice(0, 8).join("; ")}.` : ""}`;
       out.push({ id, kind: isFeed ? "feed" : s.kind === "hero" ? "hero" : "section", page: p.id, section: idx, sec: s, desc: desc + (extras ? ` [${extras}]` : "") });
     });
   }
   out.push({ id: "STATEMENT", kind: "statement", desc: "Full-screen moving text in the brand's colours, no website on screen. For a hook, the problem or 'old way', or a punchline. Put its 2 to 7 on-screen words in headline. Can be used up to twice." });
   out.push({ id: "STAT", kind: "stat", desc: "One big number counting up, with a short label. Only for a number that is actually on the site (e.g. '23', '$0', '15 min', '99.9%'). Put the number exactly as written in stat and, in headline, 2 to 5 words saying what the number counts, as the site says it (e.g. 'leads booked by AI'); never the number again. The spoken line must be about that same number. Up to twice, different numbers." });
-  if (capture.mobile) out.push({ id: "MOBILE", kind: "mobile", desc: "The site resizing from desktop to phone, then scrolling on the phone. Only when the site makes a point of working on phones." });
+  if (capture.mobile) out.push({ id: "MOBILE", kind: "mobile", desc: "The site resizing from desktop to phone, then scrolling on the phone. Optional, at most once, only when phone use is part of the story (see RULES FOR SHOTS)." });
   out.push({ id: "END", kind: "end", desc: `End card: logo, the main button and the address ${capture.brand.domain} shown on screen (don't read the address out).` });
   return out;
 }
@@ -221,7 +223,7 @@ export async function writeWithLLM(capture, opts, slots, chatJSON, log = () => {
 - voice: ${voiceList}
 - voice_effect: ${FX_CHOICES.map((k) => `${k} (${VOICE_FX[k].label})`).join(", ")}. Use "trailer" only for bold, dramatic brands.
 - editing: dynamic (zooms, whip pans) or smooth (calm)
-- captions: karaoke (word by word), bold (big social captions), pill (plain subtitles)
+- captions: karaoke (each word lights up as it's spoken; suits most brands) or bold (big punchy social captions; for playful, energetic or consumer brands, and great in 9:16)
 - why: one short sentence explaining the choices.
 A calm finance tool, a playful consumer app and a developer tool should get very different choices.`
     : "";
@@ -236,7 +238,7 @@ what_changes_for_them: the concrete outcome they get with this product.
 why_choose_this: why they'd pick this over the obvious alternatives, based on the site.
 one_message: the single sentence a viewer should remember after the video.
 skeptic_question: the first doubt a smart customer would have, and how the site answers it ("" if it doesn't).
-Then: key_features: 3–6 specific features in plain words. steps_in_order: how a new user actually uses it, step by step, in the exact order the site describes (e.g. sign up / create a workspace / upload files / ask questions); [] if the site doesn't describe a flow. facts: 6–12 short, specific, true statements taken from the site (what it does, for whom, limits, numbers, pricing if shown). proof: notable numbers, customers or outcomes if any, else "". brand_personality: a few words (e.g. "calm, premium, minimal").${directAsk}`,
+Then: key_features: 3–7 specific features in plain words, most important first (what a buyer would miss most if the video left it out). Read every section to the end, including cards and small print: features are often listed late in a section. steps_in_order: how a new user actually uses it, step by step, in the exact order the site describes (e.g. sign up / create a workspace / upload files / ask questions); [] if the site doesn't describe a flow. facts: 6–12 short, specific, true statements taken from the site (what it does, for whom, limits, numbers, pricing if shown). proof: notable numbers, customers or outcomes if any, else "". brand_personality: a few words (e.g. "calm, premium, minimal").${directAsk}`,
     schema: briefSchema(direct, tones),
     images: true,
   });
@@ -252,7 +254,7 @@ Then: key_features: 3–6 specific features in plain words. steps_in_order: how 
         voice: VOICE_CHOICES().some((v) => v.id === p.voice) ? p.voice : undefined,
         voiceFx: FX_CHOICES.includes(p.voice_effect) ? p.voice_effect : undefined,
         style: ["dynamic", "smooth"].includes(p.editing) ? p.editing : undefined,
-        captionStyle: ["karaoke", "bold", "pill"].includes(p.captions) ? p.captions : undefined,
+        captionStyle: ["karaoke", "bold"].includes(p.captions) ? p.captions : undefined, // plain subtitles: only when the person picks them
         why: String(p.why || "").slice(0, 300),
       }).filter(([, v]) => v !== undefined && v !== ""),
     );
@@ -269,18 +271,22 @@ Then: key_features: 3–6 specific features in plain words. steps_in_order: how 
   const keys = Object.keys(STRUCTURES).filter((k) => k !== "walkthrough" || steps.length >= 2);
   const suggested = keys[Math.floor(Math.random() * keys.length)];
   const hasNumbers = /\d/.test(JSON.stringify(brief?.facts || []) + String(brief?.proof || ""));
-  const nShots = L <= 35 ? "4–5" : L <= 50 ? "5–7" : L <= 75 ? "7–9" : "9–11";
-  const nMid = L <= 35 ? 5 : L <= 50 ? 6 : L <= 75 ? 8 : 10;
+  const nShots = L <= 35 ? "4–5" : L <= 50 ? "5–7" : L <= 75 ? "7–9" : L <= 100 ? "9–11" : "12–14";
+  const nMid = L <= 35 ? 5 : L <= 50 ? 6 : L <= 75 ? 8 : L <= 100 ? 10 : 13;
+  // The main features this length has room for; each gets its own shot.
+  const features = (Array.isArray(brief?.key_features) ? brief.key_features : []).filter(Boolean);
+  const mustCover = features.slice(0, L <= 35 ? 2 : L <= 50 ? 3 : L <= 75 ? 4 : L <= 100 ? 5 : 7);
+  log(`[dev] Main features: ${features.map((f, i) => `${i < mustCover.length ? "*" : ""}${f}`).join(" | ")}`);
   const target = targetWords(L, nMid);
   const user = `PRODUCT BRIEF
 ${JSON.stringify({ ...brief, production: undefined }, null, 2)}
 
 Brand: ${capture.brand.name}. Its address (${capture.brand.domain}) is shown on the end card; don't say it.${cta ? ` The site's main button says "${cta.text}".` : ""}
 Tone: ${tonePrompt}.
-Length: ${L} seconds. That is about ${target} spoken words in total (this matters: the video is cut to the narration), across ${nShots} shots (END counts, and TITLE if you use it). TITLE line 6–14 words, END line 8–14 words, other lines 14–28 words. Keep sentences short enough to say in one breath.${opts.notes ? `\nDirection from the client (follow it): ${opts.notes}` : ""}
+Length: ${L} seconds. That is about ${target} spoken words in total (this matters: the video is cut to the narration), across ${nShots} shots (END counts, and TITLE if you use it). TITLE line 6–14 words, END line 8–14 words, other lines 14–28 words. Keep sentences short enough to say in one breath.${mustCover.length ? `\nMUST COVER: these main features each get their own shot and line, over the section that shows them: ${mustCover.map((f, i) => `${i + 1}. ${f}`).join(" ")}. Don't spend two shots on the same feature or section while one of these is missing.` : ""}${opts.notes ? `\nDirection from the client (follow it): ${opts.notes}` : ""}
 
 STORY STRUCTURE FOR THIS VIDEO: ${suggested}: ${STRUCTURES[suggested]}
-OPENING FOR THIS VIDEO: the first shot is STATEMENT: ${OPENING} The structure above shapes everything after that line.${recentShapes.length ? `\nRECENT VIDEOS USED THESE SHOT ORDERS. After the opening line yours must be clearly different (different order of cameras, different mix):\n${recentShapes.map((x) => `- ${x}`).join("\n")}` : ""}
+OPENING FOR THIS VIDEO: the first shot is STATEMENT: ${OPENING} The structure above shapes everything after that line.${recentShapes.length ? `\nRECENT VIDEOS USED THESE SHOT ORDERS. After the opening line yours must be clearly different (different order of cameras, different mix). This never means leaving out MOBILE; move it instead:\n${recentShapes.map((x) => `- ${x}`).join("\n")}` : ""}
 (Other options, only if clearly better: ${keys.filter((k) => k !== suggested).join(", ")}.)${steps.length >= 2 ? `\nThe real steps, in order: ${steps.map((x, i) => `${i + 1}. ${x}`).join(" ")}` : "\nThe site doesn't describe step-by-step usage, so don't narrate steps."}
 
 SHOT LIST (pick from these ids)
@@ -289,6 +295,16 @@ ${catalog.map((c) => `${c.id}: ${c.desc}`).join("\n")}
 Return JSON: {"structure":"${suggested}","shots":[{"shot":"<id>","camera":"<tour|zoom|split|cards>","transition":"<cut|fade|slide|whip|zoom>","action":"","type_text":"","voiceover":"...","delivery":"...","headline":"","stat":""}, ...]}`;
   const schema = storySchema(catalog.map((c) => c.id));
   let out = await chatJSON({ system: WRITE_SYSTEM, user, schema, images: true });
+  // The logo card is the turn into the product, right after the opening problem line. Later,
+  // the product is already on screen and the card only stalls (its line is filler), so it goes;
+  // the length check below gives the time back to the story.
+  if (Array.isArray(out?.shots)) {
+    const t = out.shots.findIndex((x) => x?.shot === "TITLE");
+    if (t > 1) {
+      log(`[dev] Logo card came at shot ${t + 1}, after the product was introduced; removed it`);
+      out.shots.splice(t, 1);
+    }
+  }
   // Length check: the narration sets the video's length, so fix it now if it's off.
   const count = (o) => (Array.isArray(o?.shots) ? o.shots : []).reduce((a, x) => a + words(x?.voiceover), 0);
   // Models tend to underwrite, so allow two rounds and ask for a little extra.
@@ -318,6 +334,25 @@ Return JSON: {"structure":"${suggested}","shots":[{"shot":"<id>","camera":"<tour
       if (opensOnProblem(revised) && buildScenes(revised, catalog, capture, opts)) out = revised;
     } catch (e) {
       log(`[dev] Couldn't rewrite the opening (${e.message.slice(0, 80)})`);
+    }
+  }
+  // Coverage check: every main feature this length has room for gets a line. Models drop
+  // one now and then (often for a second shot of a section already shown).
+  if (Array.isArray(out?.shots) && out.shots.length && mustCover.length) {
+    try {
+      const seen = await chatJSON({
+        system: "You check whether a video script covers a list of product features. A feature is covered when at least one line clearly talks about it (not just a passing word).",
+        user: `FEATURES\n${mustCover.map((f, i) => `${i + 1}. ${f}`).join("\n")}\n\nSCRIPT\n${out.shots.map((x, i) => `${i + 1}. ${x.voiceover}`).join("\n")}\n\nReturn JSON {"missing":[numbers of the features no line covers]}.`,
+        schema: { type: "object", required: ["missing"], properties: { missing: { type: "array", items: { type: "integer" } } } },
+      });
+      const missing = [...new Set((seen?.missing || []).filter((k) => k >= 1 && k <= mustCover.length))].map((k) => mustCover[k - 1]);
+      if (missing.length) {
+        log(`[dev] Script leaves out: ${missing.join(" | ")}; adding ${missing.length > 1 ? "them" : "it"}`);
+        const revised = await chatJSON({ system: WRITE_SYSTEM, user: `${user}\n\nYOUR DRAFT\n${JSON.stringify(out)}\n\nThe draft leaves out these main features: ${missing.map((f) => `"${f}"`).join(", ")}. Give each one its own shot and line, over the section that shows it. Make room by replacing a shot that repeats a section or idea already shown, or by tightening other lines, so the total stays about ${target} words. Keep the opening, the phone shot if there is one, and END. Return the complete JSON again.`, schema });
+        if (opensOnProblem(revised) && buildScenes(revised, catalog, capture, opts)) out = revised;
+      }
+    } catch (e) {
+      log(`[dev] Couldn't check feature coverage (${e.message.slice(0, 80)})`);
     }
   }
   // Fact check: an editor compares every line with the site and fixes anything wrong.
@@ -503,6 +538,9 @@ export function buildScenes(out, catalog, capture, opts) {
         autoActs++;
       }
     }
+    // Never fill in a contact or lead form, or press a button that starts a sales conversation
+    // (older captures still list them): it shows a form, not the product.
+    if (ctrl && (/talk to|speak to|contact|demo|enquir|inquir|book|schedule|quote|get in touch|sign|log ?in|register|submit/i.test(ctrl.label) || (ctrl.kind === "input" && /\bname\b|e-?mail|phone|mobile|whats ?app|company|organi[sz]ation|job|\brole\b|title|message|address|city|budget/i.test(ctrl.label)))) ctrl = null;
     if (ctrl) type = "browser";
     lastCam = type;
     usedCams[type] = (usedCams[type] || 0) + 1;
@@ -622,7 +660,7 @@ export function localCheck(out, catalog, capture, log = () => {}) {
       }
     }
 
-    if ((c.kind === "section" || c.kind === "hero") && !s.action) {
+    if ((c.kind === "section" || c.kind === "hero" || c.kind === "feed") && !s.action) {
       const own = overlap(vw, secWords(c.sec));
       {
         const alt = catalog.filter((x) => x.kind === "section" && !used.has(x.id)).map((x) => ({ x, k: overlap(vw, secWords(x.sec)) })).sort((a, b) => b.k - a.k)[0];
@@ -631,6 +669,9 @@ export function localCheck(out, catalog, capture, log = () => {}) {
           used.delete(s.shot);
           used.add(alt.x.id);
           s.shot = alt.x.id;
+          const pg = capture.pages.find((pp) => pp.id === alt.x.page) || capture.pages[0];
+          if (s.camera === "cards" && goodItems(alt.x.sec, pg.width).length < 3) s.camera = "zoom";
+          if (s.camera === "split" && cleanBullets(alt.x.sec).length < 2) s.camera = "zoom";
           fixes++;
         }
       }

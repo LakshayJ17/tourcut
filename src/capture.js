@@ -1,5 +1,6 @@
 // Captures a real website: high-resolution desktop + mobile screenshots,
 // page structure (sections, headings, CTAs), brand colors, fonts and logo.
+import { launchSiteBrowser, draws3d, hasBigCanvas } from "./blank.js";
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -12,15 +13,27 @@ const MAX_MOBILE_HEIGHT = 5000; // css px (x3 DSF = 15000px)
 export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, onShot = () => {} } = {}) {
   await fs.mkdir(outDir, { recursive: true });
   const browser = await chromium.launch();
+  let browser3d = null;
+  const desktopPage = async (b) => {
+    const ctx = await b.newContext({ viewport: DESKTOP, deviceScaleFactor: 2, locale: "en-US", colorScheme: "light" });
+    await guardContext(ctx);
+    return ctx.newPage();
+  };
   try {
-    const desktop = await browser.newContext({
-      viewport: DESKTOP,
-      deviceScaleFactor: 2,
-      locale: "en-US",
-      colorScheme: "light",
-    });
-    await guardContext(desktop);
-    const page = await desktop.newPage();
+    const page = await desktopPage(browser);
+    let page3d = null;
+    // A page with a 3D scene is captured again in a browser that can draw it.
+    const capturePage = async (_p, url, id, outDir, log) => {
+      try {
+        return await capturePageWith(page, url, id, outDir, log);
+      } catch (e) {
+        if (!e.needs3d) throw e;
+        log(`[dev] ${url} has a 3D scene; capturing it with 3D drawing`);
+        browser3d ??= await launchSiteBrowser(chromium);
+        page3d ??= await desktopPage(browser3d);
+        return { ...(await capturePageWith(page3d, url, id, outDir, log)), needs3d: true };
+      }
+    };
 
     log("Visiting your website");
     const home = await capturePage(page, url, "p0", outDir, log);
@@ -29,10 +42,12 @@ export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, o
     // Visit a couple of key internal pages (features, pricing, ...) for richer footage.
     const pages = [home];
     const candidates = rankInternalLinks(home.navLinks, home.url).slice(0, Math.max(0, maxPages - 1));
-    for (const [i, link] of candidates.entries()) {
+    for (const link of candidates) {
       try {
         log(`Looking at the ${String(link.text || "next").slice(0, 40)} page`);
-        const p = await capturePage(page, link.href, `p${i + 1}`, outDir, log);
+        const p = await capturePage(page, link.href, `p${pages.length}`, outDir, log);
+        // A menu link that lands back on a page we already have (a redirect) adds nothing.
+        if (pages.some((q) => samePage(q.url, p.url))) { log(`[dev] ${link.href} lands on ${p.url}, already captured; skipped`); continue; }
         p.label = link.text;
         pages.push(p);
         onShot(p.image);
@@ -62,14 +77,14 @@ export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, o
     } catch (e) {
       log(`[dev] Example item skipped: ${e.message.split("\n")[0]}`);
     }
-    await desktop.close();
+    await page.context().close();
 
     // Mobile capture of the home page.
     let mobile = null;
     try {
       log("Checking how it looks on a phone");
       const iphone = devices["iPhone 13"];
-      const mctx = await browser.newContext({ ...iphone, deviceScaleFactor: 3, locale: "en-US" });
+      const mctx = await (home.needs3d ? browser3d : browser).newContext({ ...iphone, deviceScaleFactor: 3, locale: "en-US" });
       await guardContext(mctx);
       const mpage = await mctx.newPage();
       await gotoAndSettle(mpage, home.url);
@@ -77,14 +92,21 @@ export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, o
       await autoScroll(mpage, MAX_MOBILE_HEIGHT);
       const h = Math.min(await mpage.evaluate(() => document.documentElement.scrollHeight), MAX_MOBILE_HEIGHT);
       const file = "mobile.jpg";
-      await mpage.screenshot({
-        path: path.join(outDir, file),
-        type: "jpeg",
-        quality: 88,
-        fullPage: true,
-        clip: { x: 0, y: 0, width: iphone.viewport.width, height: h },
-      });
-      mobile = { image: file, width: iphone.viewport.width, height: h, viewportHeight: iphone.viewport.height };
+      try {
+        await mpage.screenshot({
+          path: path.join(outDir, file),
+          type: "jpeg",
+          quality: 88,
+          fullPage: true,
+          clip: { x: 0, y: 0, width: iphone.viewport.width, height: h },
+        });
+      } catch {
+        log("[dev] Phone screenshot in one piece failed; capturing screen by screen");
+        await gotoAndSettle(mpage, home.url);
+        await dismissOverlays(mpage);
+        await screenByScreen(mpage, path.join(outDir, file), h);
+      }
+      mobile = { image: file, width: iphone.viewport.width, height: h, viewportHeight: iphone.viewport.height, ...(home.needs3d ? { needs3d: true } : {}) };
       onShot(file);
       await mctx.close();
     } catch (e) {
@@ -97,6 +119,7 @@ export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, o
     return capture;
   } finally {
     await browser.close();
+    await browser3d?.close().catch(() => {});
   }
 }
 
@@ -106,8 +129,53 @@ export async function gotoAndSettle(page, url) {
   await page.waitForTimeout(800);
 }
 
-async function capturePage(page, url, id, outDir, log) {
+// The page a screen at a time, joined into one tall picture. Small fixed and sticky parts
+// (headers, chat buttons, cookie strips) are hidden after the first screen so they don't
+// repeat. Big ones stay: on pages told as a scroll story the content itself is a pinned
+// panel, and hiding it would leave whole screens empty.
+async function screenByScreen(page, file, height) {
+  const vh = page.viewportSize()?.height || DESKTOP.height;
+  const tmp = await fs.mkdtemp(path.join(path.dirname(file), ".tiles-"));
+  const tiles = [];
+  try {
+    for (let y = 0, i = 0; y < height; y += vh, i++) {
+      const top = Math.min(y, Math.max(0, height - vh));
+      await page.evaluate((t) => window.scrollTo(0, t), top);
+      await page.waitForTimeout(350);
+      const f = path.join(tmp, `t${i}.jpg`);
+      await page.screenshot({ path: f, type: "jpeg", quality: 92 });
+      tiles.push({ f, cut: y - top, keep: Math.min(vh - (y - top), height - y) });
+      if (i === 0)
+        await page.evaluate(() => {
+          for (const el of document.querySelectorAll("body *")) {
+            const p = getComputedStyle(el).position;
+            if (p !== "fixed" && p !== "sticky") continue;
+            if (el.getBoundingClientRect().height >= innerHeight * 0.5) continue;
+            (el.dataset.tcHidden = "1"), el.style.setProperty("visibility", "hidden", "important");
+          }
+        });
+    }
+    // Join with ffmpeg: each tile trimmed to the part not already covered by the one before.
+    const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
+    const parts = tiles.map((t, i) => `[${i}:v]crop=iw:${Math.round(t.keep * dpr)}:0:${Math.round(t.cut * dpr)}[c${i}]`).join(";");
+    const graph = tiles.length > 1 ? `${parts};${tiles.map((_, i) => `[c${i}]`).join("")}vstack=inputs=${tiles.length}[out]` : `${parts};[c0]null[out]`;
+    const { spawn } = await import("node:child_process");
+    await new Promise((resolve, reject) => {
+      const ff = spawn("ffmpeg", ["-v", "error", "-y", ...tiles.flatMap((t) => ["-i", t.f]), "-filter_complex", graph, "-map", "[out]", "-frames:v", "1", "-q:v", "3", file]);
+      let err = "";
+      ff.stderr.on("data", (d) => (err += d));
+      ff.on("close", (c) => (c === 0 ? resolve() : reject(new Error(`joining screens failed: ${err.slice(0, 200)}`))));
+      ff.on("error", reject);
+    });
+  } finally {
+    await page.evaluate(() => document.querySelectorAll("[data-tc-hidden]").forEach((el) => (el.style.removeProperty("visibility"), delete el.dataset.tcHidden))).catch(() => {});
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function capturePageWith(page, url, id, outDir, log) {
   await gotoAndSettle(page, url);
+  if (!draws3d(page.context().browser()) && (await hasBigCanvas(page))) throw Object.assign(new Error("needs 3D drawing"), { needs3d: true });
   await dismissOverlays(page);
   await autoScroll(page, MAX_DESKTOP_HEIGHT);
   await dismissOverlays(page);
@@ -115,13 +183,30 @@ async function capturePage(page, url, id, outDir, log) {
   const info = await page.evaluate(extractPageInfo);
   const height = Math.min(info.pageHeight, MAX_DESKTOP_HEIGHT);
   const image = `${id}-desktop.jpg`;
-  await page.screenshot({
-    path: path.join(outDir, image),
-    type: "jpeg",
-    quality: 88,
-    fullPage: true,
-    clip: { x: 0, y: 0, width: DESKTOP.width, height },
-  });
+  // A big 3D canvas (WebGL hero) stops drawing when the page is stretched for a one-piece
+  // screenshot, so those pages are taken a screen at a time from the start.
+  const big3d = await page.evaluate(() => [...document.querySelectorAll("canvas")].some((c) => { const r = c.getBoundingClientRect(); return r.width * r.height > innerWidth * innerHeight * 0.4; })).catch(() => false);
+  if (big3d) {
+    log("[dev] Page has a large animated canvas; capturing screen by screen");
+    await screenByScreen(page, path.join(outDir, image), height);
+    await page.evaluate(() => window.scrollTo(0, 0));
+  } else try {
+    await page.screenshot({
+      path: path.join(outDir, image),
+      type: "jpeg",
+      quality: 88,
+      fullPage: true,
+      clip: { x: 0, y: 0, width: DESKTOP.width, height },
+    });
+  } catch (e) {
+    // Pages with 3D graphics can't always be captured in one piece: take it a screen at a time.
+    log(`[dev] Full-page screenshot failed (${String(e.message).split("\n")[0].slice(0, 80)}); capturing screen by screen`);
+    // The failed attempt can leave the page broken (stretched, 3D scene lost): load it fresh.
+    await gotoAndSettle(page, url);
+    await dismissOverlays(page);
+    await screenByScreen(page, path.join(outDir, image), height);
+    await page.evaluate(() => window.scrollTo(0, 0));
+  }
 
   // Viewport-sized slices at CSS scale, used when a vision model writes the script.
   const shots = [];
@@ -203,7 +288,10 @@ export async function dismissOverlays(page) {
         const r = el.getBoundingClientRect();
         const big = r.width * r.height > window.innerWidth * window.innerHeight * 0.5;
         const isHeader = r.top <= 1 && r.height < 140 && r.width > window.innerWidth * 0.8;
-        if (re.test(id) || (big && !isHeader) || (el.tagName === "IFRAME" && r.top > window.innerHeight * 0.5)) {
+        // A full-screen fixed layer can also be the page's own background (a 3D scene, a
+        // video, a picture behind the content): those stay. Only layers on top are removed.
+        const backdrop = el.matches("canvas, video, img, picture, svg") || el.querySelector("canvas, video") || cs.pointerEvents === "none" || (parseInt(cs.zIndex) || 0) <= 0;
+        if (re.test(id) || (big && !isHeader && !backdrop) || (el.tagName === "IFRAME" && r.top > window.innerHeight * 0.5)) {
           el.style.setProperty("display", "none", "important");
         }
       }
@@ -315,6 +403,24 @@ function extractPageInfo() {
     .filter(visible)
     .map((el) => ({ el, ...boxOf(el) }))
     .filter((b) => b.h > 160 && b.w > vw * 0.55 && b.h < 2600);
+  // Pages told as one long scroll story keep their content in blocks many screens tall, which
+  // the rule above skips. Every heading not inside a usable block still marks a part of the
+  // page worth showing: it gets a block of its own, from its nearest container that fits.
+  for (const h of [...document.querySelectorAll("h1, h2, h3")].filter(visible)) {
+    // Skip the site's own header and footer, not the header of a section.
+    const edge = h.closest("header, footer");
+    if (h.closest("nav") || (edge && !edge.parentElement?.closest("section, article"))) continue;
+    const hb = boxOf(h);
+    if (hb.h < 8 || blocks.some((b) => hb.y >= b.y - 4 && hb.y + hb.h <= b.y + b.h + 4)) continue;
+    let el = h, box = hb;
+    for (let p = h.parentElement; p && p !== document.body; p = p.parentElement) {
+      const pb = boxOf(p);
+      if (pb.h > 1400) break;
+      el = p; box = pb;
+    }
+    const y = box.h < 160 ? Math.max(0, hb.y - 260) : box.y;
+    blocks.push({ el, head: h, x: 0, w: vw, y, h: Math.max(box.h, 160 + hb.y - y) });
+  }
   // Repeated cards inside a section (posts, products, topics, features...).
   const findItems = (root) => {
     let best = null;
@@ -378,7 +484,9 @@ function extractPageInfo() {
   // Things a viewer could see being used in the video: in-page buttons, tabs and
   // search/text boxes. Never anything that signs in, buys, submits personal data
   // or leaves the page.
-  const UNSAFE = /sign ?in|sign ?up|log ?in|log ?out|register|subscribe|newsletter|buy|checkout|\bpay|cart|order|delete|remove|download|install|contact|book|join|account|password|email|get started|start (writing|free|now)|try (it )?free|publish|submit|send|upload/i;
+  const UNSAFE = /sign ?in|sign ?up|log ?in|log ?out|register|subscribe|newsletter|buy|checkout|\bpay|cart|order|delete|remove|download|install|contact|book|join|account|password|email|get started|start (writing|free|now)|try (it )?free|publish|submit|send|upload|talk to|speak to|demo|enquir|inquir|schedule|request|quote|call (us|me)|get in touch|reach out/i;
+  // Personal details: typing into these shows a contact form being filled in, never the product.
+  const PERSONAL = /\bname\b|phone|mobile|whats ?app|company|organi[sz]ation|business name|job|\brole\b|title|message|comment|address|city|country|zip|pin ?code|budget|website|url of your/i;
   const controlsIn = (root) => {
     const out = [];
     for (const el of root.querySelectorAll("button, [role=button], [role=tab], summary, a[href], input, textarea")) {
@@ -388,6 +496,10 @@ function extractPageInfo() {
       let kind = "button";
       if (tag === "input" || tag === "textarea") {
         if (!["", "text", "search"].includes(type)) continue;
+        // A form that asks for contact details (an email or phone box, or several boxes
+        // that aren't a search) is a lead form: none of its boxes are product features.
+        const f = el.closest("form");
+        if (f && (f.querySelector("input[type=email], input[type=tel]") || f.querySelectorAll("input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea, select").length >= 3)) continue;
         kind = "input";
       } else if (tag === "a") {
         // Only links that stay on this page (anchors, JS toggles).
@@ -400,6 +512,7 @@ function extractPageInfo() {
       }
       const label = clean(kind === "input" ? el.getAttribute("placeholder") || el.getAttribute("aria-label") || el.getAttribute("name") || "" : el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").slice(0, 50);
       if (label.length < 2 || UNSAFE.test(label) || UNSAFE.test(el.getAttribute("href") || "")) continue;
+      if (kind === "input" && PERSONAL.test(label + " " + (el.getAttribute("name") || "") + " " + (el.getAttribute("autocomplete") || ""))) continue;
       if (/^[\d\s.,k+]+$/i.test(label) || /^(share|more|more actions|menu|close|open menu|skip|back|next|previous|prev|toggle)/i.test(label)) continue;
       if (el.closest("header, nav, footer")) continue;
       const box = boxOf(el);
@@ -421,7 +534,7 @@ function extractPageInfo() {
   for (const b of blocks) {
     const overlap = sections.find((s) => b.y < s.y + s.h - 40 && b.y + b.h > s.y + 40);
     if (overlap) continue;
-    const head = b.el.querySelector("h1, h2, h3");
+    const head = b.head || [...b.el.querySelectorAll("h1, h2, h3")].find((x) => visible(x) && clean(x.innerText).length > 1) || null;
     const paras = [...b.el.querySelectorAll("p, li")]
       .filter(visible)
       .map((p) => paraText(p))
@@ -566,6 +679,13 @@ function extractPageInfo() {
     bodyText,
     pageHeight: document.documentElement.scrollHeight,
   };
+}
+
+function samePage(a, b) {
+  try {
+    const k = (u) => { const x = new URL(u); return x.hostname.replace(/^www\./, "") + x.pathname.replace(/\/$/, ""); };
+    return k(a) === k(b);
+  } catch { return false; }
 }
 
 function rankInternalLinks(links, baseUrl) {
