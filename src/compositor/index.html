@@ -170,13 +170,14 @@ window.__init = async function (data) {
   if (data.mobile) imgs.mobile = await load(data.mobile.image);
   if (data.brand.logo) imgs.logo = await load(data.brand.logo);
   const heroImg = imgs[data.pages[0].id];
+  const heroAr = (data.pages[0].viewportHeight || 900) / (data.pages[0].width || 1440);
   let ghost = null;
   if (heroImg) {
     const c = document.createElement("canvas"); c.width = 40; c.height = 25;
-    c.getContext("2d").drawImage(heroImg, 0, 0, heroImg.naturalWidth, heroImg.naturalWidth * 900 / 1440, 0, 0, 40, 25);
+    c.getContext("2d").drawImage(heroImg, 0, 0, heroImg.naturalWidth, heroImg.naturalWidth * heroAr, 0, 0, 40, 25);
     ghost = c.toDataURL();
     const c2 = document.createElement("canvas"); c2.width = 192; c2.height = 120;
-    c2.getContext("2d").drawImage(heroImg, 0, 0, heroImg.naturalWidth, heroImg.naturalWidth * 900 / 1440, 0, 0, 192, 120);
+    c2.getContext("2d").drawImage(heroImg, 0, 0, heroImg.naturalWidth, heroImg.naturalWidth * heroAr, 0, 0, 192, 120);
     ghostHi = c2.toDataURL();
   }
 
@@ -189,10 +190,10 @@ window.__init = async function (data) {
   const cs = data.captionStyle || "pill";
   // Bold: big social captions on a dark backing, so they read on light and busy frames alike.
   if (cs === "bold") Object.assign(capBox.style, { fontSize: px((VERT ? 60 : 50) * u), fontWeight: 850, letterSpacing: "-0.01em", lineHeight: 1.14, color: "#fff", maxWidth: px(W * (VERT ? 0.86 : 0.7)), padding: `${12 * u}px ${26 * u}px`, borderRadius: px(16 * u), background: "rgba(10,10,12,.74)", textShadow: "none", textTransform: "uppercase" });
-  // Subtitles and word-by-word: no box. The line is set in the brand's text face, in the
-  // ink of the scene it sits on (dark on light scenes, white on dark ones), with a soft halo
-  // of that scene's own colour so it stays readable over a busy picture.
-  else Object.assign(capBox.style, { fontFamily: FONT_BODY, fontSize: px((VERT ? 44 : 36) * u), fontWeight: 560, lineHeight: 1.28, padding: `${6 * u}px ${14 * u}px`, maxWidth: px(W * (VERT ? 0.84 : 0.62)), background: "none", letterSpacing: "-0.005em" });
+  // Subtitles and word-by-word: each line sits on a solid block of the brand's colour (see
+  // capColours), set in the brand's text face, so it reads on any picture, busy website
+  // shots included. No see-through or grey backing.
+  else Object.assign(capBox.style, { fontFamily: FONT_BODY, fontSize: px((VERT ? 44 : 36) * u), fontWeight: 580, lineHeight: 1.3, padding: `${6 * u}px ${18 * u}px`, maxWidth: px(W * (VERT ? 0.84 : 0.62)), background: "none", letterSpacing: "-0.005em", textShadow: "none" });
   capEl.style.display = data.captions ? "flex" : "none";
 
   // Light leak: warm film flare used on a few transitions.
@@ -217,19 +218,34 @@ window.__init = async function (data) {
 };
 
 // ---------- components ----------
-function browserLayout(kind) {
+// The browser window takes the shape of the page it shows (the size the site was captured
+// and filmed at), as large as fits the slot the layout gives it, centred in that slot.
+// Tall and square videos capture the site at a narrower size (see VIEWPORTS in capture.js)
+// that fills their slots exactly; a page captured for another shape still fits, smaller.
+function browserLayout(kind, pg) {
   const bar = 40 * u;
-  let w, vpH, x, y;
+  const pw = pg?.width || 1440, ph = pg?.viewportHeight || 900, ar = ph / pw;
+  // slot: [left, top, width, height] the window (address bar included) must stay inside.
+  let slot;
   if (LAND) {
-    if (kind === "split") { w = W * 0.5; vpH = w * 900 / 1440; x = W * 0.455; y = (H - vpH - bar) / 2; }
-    else if (kind === "titled") { w = Math.min(W * 0.8, (H * 0.83 - bar) * 1440 / 900); vpH = w * 900 / 1440; x = (W - w) / 2; y = H - vpH - bar - H * 0.035; }
-    else { w = Math.min(W * 0.9, (H * 0.92 - bar) * 1440 / 900); vpH = w * 900 / 1440; x = (W - w) / 2; y = (H - vpH - bar) / 2; }
+    slot = kind === "split" ? [W * 0.455, H * 0.08, W * 0.5, H * 0.84]
+      : kind === "titled" ? [W * 0.1, H * 0.135, W * 0.8, H * 0.83]
+      : [W * 0.05, H * 0.04, W * 0.9, H * 0.92];
   } else if (VERT) {
-    w = W * 0.9; vpH = kind === "split" ? H * 0.46 : H * 0.56; x = (W - w) / 2; y = kind === "split" ? H * 0.42 : kind === "titled" ? H * 0.28 : H * 0.2;
+    slot = kind === "split" ? [W * 0.05, H * 0.42, W * 0.9, H * 0.46 + bar]
+      : kind === "titled" ? [W * 0.05, H * 0.28, W * 0.9, H * 0.56 + bar]
+      : [W * 0.05, H * 0.2, W * 0.9, H * 0.56 + bar];
   } else {
-    w = W * 0.86; vpH = kind === "split" ? H * 0.5 : w * 0.72; x = (W - w) / 2; y = kind === "split" ? H * 0.42 : kind === "titled" ? H * 0.2 : (H - vpH - bar) / 2;
+    slot = kind === "split" ? [W * 0.07, H * 0.42, W * 0.86, H * 0.5 + bar]
+      : kind === "titled" ? [W * 0.07, H * 0.2, W * 0.86, W * 0.86 * 0.72 + bar]
+      : [W * 0.07, (H - W * 0.86 * 0.72 - bar) / 2, W * 0.86, W * 0.86 * 0.72 + bar];
   }
-  return { x, y, w, vpH, bar, s: w / 1440 };
+  const [sx, sy, sw, sh] = slot;
+  const w = Math.min(sw, (sh - bar) / ar), vpH = w * ar;
+  const x = sx + (sw - w) / 2;
+  // A titled window keeps to the bottom of its slot (the title sits above it); others centre.
+  const y = kind === "titled" && LAND ? sy + sh - vpH - bar : sy + (sh - vpH - bar) / 2;
+  return { x, y, w, vpH, bar, s: w / pw };
 }
 
 function makeBrowser(parent, L, img, domain) {
@@ -510,10 +526,10 @@ function buildScene(s, imgs, ghost) {
 
   if (s.type === "browser" || s.type === "focus") {
     const titled = s.type === "browser" && !!s.headline;
-    const L = browserLayout(titled ? "titled" : "full");
+    const L = browserLayout(titled ? "titled" : "full", page);
     const B = makeBrowser(cam, L, img, domain);
     // Where the camera starts and ends on the page: both must show something.
-    B.vp._probes = () => [...new Set(s.scroll || [0])].map((y) => ({ img, x: 0, y, w: page.width, h: 900, pw: page.width, mid: true }));
+    B.vp._probes = () => [...new Set(s.scroll || [0])].map((y) => ({ img, x: 0, y, w: page.width, h: page.viewportHeight || 900, pw: page.width, mid: true }));
     let titleWords = [], marker = () => {}, titleEl = null;
     if (titled) {
       const title = titleEl = el("div", "txt", cam, { left: px(L.x), top: px(LAND ? (L.y - 92 * u) : L.y - 130 * u), right: px(W - L.x - L.w), fontSize: px((LAND ? 52 : 58) * u * (s.textScale || 1)), fontWeight: wt(650), letterSpacing: trk(-0.03), color: theme.fg, whiteSpace: LAND ? "nowrap" : "normal", lineHeight: 1.08 });
@@ -527,7 +543,7 @@ function buildScene(s, imgs, ghost) {
     if (s.type === "focus" && s.focus) {
       const f = s.focus, a = toFrame(f.x, f.y, s1);
       focusFr = { x: a.x, y: a.y, w: f.w * L.s, h: f.h * L.s };
-      Z = clamp(Math.min(W * 0.84 / focusFr.w, H * 0.7 / focusFr.h), 1.15, 2.2); // deeper than this outruns the footage's sharpness
+      Z = clamp(Math.min(W * 0.84 / focusFr.w, H * 0.7 / focusFr.h), 1, 2.2); // deeper than this outruns the footage's sharpness
       spot = el("div", "spot", cam, { left: px(focusFr.x), top: px(focusFr.y), width: px(focusFr.w), height: px(focusFr.h), borderRadius: px(10 * u) });
     }
     // Punch-in target for tour shots (dynamic style).
@@ -629,6 +645,13 @@ function buildScene(s, imgs, ghost) {
         cx = W / 2 + noise(7, lt * 0.4) * 6 * u;
         cy = H / 2 + noise(8, lt * 0.4) * 4 * u;
       }
+      // While zoomed in, the camera never shows empty background beside the window: a window
+      // wider than the frame keeps covering it edge to edge, a narrower one stays whole.
+      if (z > 1.001) {
+        const keep = (c, lo, hi, span) => { const a = lo + span / (2 * z), b = hi - span / (2 * z); return clamp(c, Math.min(a, b), Math.max(a, b)); };
+        cx = keep(cx, L.x, L.x + L.w, W);
+        cy = keep(cy, L.y, L.y + L.bar + L.vpH, H);
+      }
       camTo(cam, z, cx, cy);
       // Lens falloff grows with the zoom, centred on what the camera is moving to.
       const zin = clamp((z - 1.06) / 0.4);
@@ -653,7 +676,7 @@ function buildScene(s, imgs, ghost) {
   }
 
   if (s.type === "split") {
-    const L = browserLayout("split");
+    const L = browserLayout("split", page);
     const B = makeBrowser(cam, L, img, domain);
     const tx = LAND ? { left: px(W * 0.065), top: px(H * 0.5), width: px(W * 0.34), transform: "translateY(-50%)" } : { left: px(W * 0.07), top: px(H * (VERT ? 0.1 : 0.06)), width: px(W * 0.86) };
     const box = el("div", "txt", cam, tx);
@@ -802,7 +825,7 @@ function capHi() {
 // page picture at low resolution). Null when it can't be read.
 function siteColourUnder(img, page, scroll) {
   try {
-    const k = img.naturalWidth / page.width, vh = 900;
+    const k = img.naturalWidth / page.width, vh = page.viewportHeight || 900;
     const y0 = (Math.min(...scroll) + vh * 0.6) * k, y1 = Math.min(img.naturalHeight, (Math.max(...scroll) + vh) * k);
     if (!(y1 > y0)) return null;
     const c = document.createElement("canvas"); c.width = 24; c.height = 8;
@@ -824,26 +847,25 @@ function sceneBg(s) {
   }
   return theme.bg;
 }
-// Word-by-word highlight: one colour for the whole video. The brand colour when it's vivid
-// and stands out on every scene a caption sits on (website shots are light); otherwise the
-// bright yellow of the style's tile.
-let _fill = "";
-function karaokeFill() {
-  if (_fill) return _fill;
-  const a = theme.accent, [r, g, b] = hexToRgb(a);
+// Caption blocks, one set of colours for the whole video: the brand's colour when it's vivid
+// enough to read as a colour and text reads well on it; otherwise the brand's dark ink (or
+// near-black). The text takes whichever of white or near-black reads best on the block.
+// Word by word adds a highlight for the spoken word: yellow, or white / near-black when
+// yellow would be too close to the block's colour.
+let _capC = null;
+function capColours() {
+  if (_capC) return _capC;
+  const a = D.brand?.colors?.accent || theme.accent, [r, g, b] = hexToRgb(a); // the brand's own colour, not the toned-down one
   const sat = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
-  const behind = new Set([theme.bg, "#f4f4f2", ...(D.scenes || []).map(sceneBg)]);
-  return (_fill = sat > 0.25 && [...behind].every((c) => contrast(a, c) >= 1.8) ? a : "#ffd84d");
+  const best = (c) => (contrast(c, "#ffffff") >= contrast(c, "#0b0b0d") ? "#ffffff" : "#0b0b0d");
+  let block = sat > 0.25 && contrast(a, best(a)) >= 4.5 ? a : lum(theme.fg) < 0.2 ? theme.fg : "#111114";
+  if (contrast(block, best(block)) < 4.5) block = "#111114";
+  const hl = ["#ffd84d", "#ffffff", "#0b0b0d"].find((c) => contrast(c, block) >= 1.8) || "#ffd84d";
+  return (_capC = { block, ink: best(block), hl, hlInk: best(hl) });
 }
-let capInkFor = "";
 function renderCaption(c, vt, bgc) {
   const style = D.captionStyle || "pill";
-  if (style !== "bold" && bgc && bgc !== capInkFor) {
-    capInkFor = bgc;
-    const darkBg = lum(bgc) < 0.5;
-    capBox.style.color = darkBg ? "#ffffff" : lum(theme.fg) < 0.25 ? theme.fg : "#111114";
-    capBox.style.textShadow = [[3, 0.95], [12, 0.9], [28, 0.75], [52, 0.5]].map(([r, a]) => `0 0 ${r * u}px ${rgba(bgc, a)}`).join(", ");
-  }
+  const boxed = style !== "bold";
   const key = c ? c.text + "|" + c.start : "";
   if (key !== capKey) {
     capKey = key;
@@ -855,7 +877,7 @@ function renderCaption(c, vt, bgc) {
       // Word by word: one colour block that slides under the spoken word.
       c._hl = style === "karaoke" ? el("div", "cap-hl", capBox, { position: "absolute", zIndex: 0, borderRadius: px(8 * u), opacity: 0 }) : null;
       c._w = words.map((w, i) => {
-        const span = el("span", "w", capBox, style === "karaoke" ? { position: "relative", zIndex: 1 } : {});
+        const span = el("span", "w", capBox, boxed ? { position: "relative", zIndex: 1 } : {});
         span.textContent = w;
         if (i < words.length - 1) capBox.appendChild(document.createTextNode(" "));
         const t0 = c.start + (c.end - c.start) * (acc / total); acc += w.length + 1;
@@ -865,6 +887,25 @@ function renderCaption(c, vt, bgc) {
   }
   capBox.style.display = c ? "inline-block" : "none";
   if (!c) return;
+  if (boxed && !c._lines) {
+    // One block per line of text, measured once the words are laid out. Consecutive lines'
+    // blocks meet, so a two-line caption reads as one shape with a stepped edge.
+    const C = capColours();
+    capBox.style.color = C.ink;
+    const rows = [];
+    for (const w of c._w) {
+      const sp = w.span, l = sp.offsetLeft, t = sp.offsetTop, rt = l + sp.offsetWidth, bt = t + sp.offsetHeight;
+      const row = rows.find((x) => Math.abs(x.t - t) < 4);
+      if (row) { row.l = Math.min(row.l, l); row.r = Math.max(row.r, rt); row.b = Math.max(row.b, bt); }
+      else rows.push({ l, t, r: rt, b: bt });
+    }
+    const padX = 16 * u, padY = 5 * u;
+    c._lines = rows.map((row) => {
+      const d = el("div", "cap-line", null, { position: "absolute", zIndex: 0, left: px(row.l - padX), top: px(row.t - padY), width: px(row.r - row.l + padX * 2), height: px(row.b - row.t + padY * 2), borderRadius: px(10 * u), background: C.block, boxShadow: `0 ${6 * u}px ${20 * u}px rgba(0,0,0,.18)` });
+      capBox.insertBefore(d, capBox.firstChild); // under the highlight and the words
+      return d;
+    });
+  }
   const p = easeOutCubic(range(vt, c.start - 0.05, c.start + 0.12));
   capBox.style.opacity = p;
   capBox.style.transform = `translateY(${(1 - p) * 10 * u}px)`;
@@ -872,7 +913,7 @@ function renderCaption(c, vt, bgc) {
     // The whole line is readable at once; the spoken word sits on a block of the brand's
     // colour (yellow when that colour wouldn't stand out on this scene), and the block
     // glides to each next word as it's said.
-    const fill = karaokeFill(), ink = lum(fill) > 0.45 ? "#0b0b0d" : "#ffffff";
+    const { hl: fill, hlInk: ink } = capColours();
     let i = 0;
     while (i + 1 < c._w.length && vt >= c._w[i + 1].t0) i++;
     const box = (k) => { const s = c._w[k].span; return { x: s.offsetLeft, y: s.offsetTop, w: s.offsetWidth, h: s.offsetHeight }; };
@@ -880,7 +921,7 @@ function renderCaption(c, vt, bgc) {
     const m = i === 0 ? 1 : easeOutCubic(range(vt, c._w[i].t0 - 0.02, c._w[i].t0 + 0.09));
     // A word on a new line jumps there rather than sliding across the gap.
     const k = a.y === b.y ? m : 1;
-    const padX = 7 * u, padY = 1 * u;
+    const padX = 7 * u, padY = 0;
     Object.assign(c._hl.style, {
       left: px(a.x + (b.x - a.x) * k - padX), top: px(b.y - padY),
       width: px(a.w + (b.w - a.w) * k + padX * 2), height: px(b.h + padY * 2),
@@ -890,7 +931,6 @@ function renderCaption(c, vt, bgc) {
     const on = i > 0 && k < 0.5 ? i - 1 : i;
     c._w.forEach((w, j) => {
       w.span.style.color = j === on ? ink : "";
-      w.span.style.textShadow = j === on ? "none" : "";
     });
   } else if (style === "bold") {
     c._w.forEach((w, i) => {

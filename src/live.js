@@ -117,7 +117,7 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
         const ctx = await b.newContext(
           mobile
             ? { ...devices["iPhone 13"], deviceScaleFactor: mdsf, locale: "en-US" }
-            : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: dsfFor(s), locale: "en-US", colorScheme: "light" },
+            : { viewport: { width: page.width || 1440, height: page.viewportHeight || 900 }, deviceScaleFactor: dsfFor(s), locale: "en-US", colorScheme: "light" },
         );
         await guardContext(ctx);
         const tab = await ctx.newPage();
@@ -125,7 +125,7 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
         await gotoAndSettle(tab, mobile ? capture.pages[0].url : page.url);
         await dismissOverlays(tab);
         await tab.addStyleTag({ content: "html, body { scroll-behavior: auto !important; } ::-webkit-scrollbar { display: none; }" }).catch(() => {});
-        await tab.mouse.move(mobile ? 1 : 1430, mobile ? 1 : 890);
+        await tab.mouse.move(mobile ? 1 : (page.width || 1440) - 10, mobile ? 1 : (page.viewportHeight || 900) - 10);
         return { ctx, tab };
       };
       // Returns where the page actually is (it can't scroll past the bottom).

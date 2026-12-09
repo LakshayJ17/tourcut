@@ -7,16 +7,26 @@ import path from "node:path";
 import { guardContext, isPublicHost, privateAllowed } from "./net-guard.js";
 
 const DESKTOP = { width: 1440, height: 900 };
+// The browser size a site is captured and filmed at, per video shape. Tall and square
+// videos show the site at a narrower width so a responsive site lays itself out for the
+// frame (readable text, no empty space) instead of a shrunken desktop page. The shapes
+// match the browser window the video engine draws for that format.
+export const VIEWPORTS = {
+  "16:9": DESKTOP,
+  "9:16": { width: 640, height: 708 },
+  "1:1": { width: 900, height: 648 },
+};
+export const viewportFor = (format) => VIEWPORTS[format] || DESKTOP;
 const MAX_DESKTOP_HEIGHT = 7000; // css px (x2 DSF = 14000px image, under Chromium's 16384 limit)
 const MAX_MOBILE_HEIGHT = 5000; // css px (x3 DSF = 15000px)
 const MAX_STORY_SCREENS = 14; // a scroll-story page is kept as at most this many distinct screens
 
-export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, onShot = () => {} } = {}) {
+export async function captureSite(url, outDir, { maxPages = 3, viewport = DESKTOP, log = () => {}, onShot = () => {} } = {}) {
   await fs.mkdir(outDir, { recursive: true });
   const browser = await chromium.launch();
   let browser3d = null;
   const desktopPage = async (b) => {
-    const ctx = await b.newContext({ viewport: DESKTOP, deviceScaleFactor: 2, locale: "en-US", colorScheme: "light" });
+    const ctx = await b.newContext({ viewport, deviceScaleFactor: 2, locale: "en-US", colorScheme: "light" });
     await guardContext(ctx);
     return ctx.newPage();
   };
@@ -243,6 +253,7 @@ function readScreen() {
 // heading) and the map from the joined picture back to the real page ({ y, docY } per screen).
 async function storyByScreen(page, file, docHeight, { outDir, id, retake3d = null, log = () => {} }) {
   const vh = page.viewportSize()?.height || DESKTOP.height;
+  const vw = page.viewportSize()?.width || DESKTOP.width;
   const tmp = await fs.mkdtemp(path.join(path.dirname(file), ".story-"));
   const kept = [];
   try {
@@ -299,7 +310,7 @@ async function storyByScreen(page, file, docHeight, { outDir, id, retake3d = nul
       if (top + vh >= docHeight) break;
     }
     // Joined at 1.5x (not 2x): a story page is tall, and the picture is held in memory while the video renders.
-    const W = Math.round(DESKTOP.width * 1.5);
+    const W = Math.round(vw * 1.5);
     const parts = kept.map((k, i) => `[${i}:v]scale=${W}:-2[c${i}]`).join(";");
     const graph = kept.length > 1 ? `${parts};${kept.map((_, i) => `[c${i}]`).join("")}vstack=inputs=${kept.length}[out]` : `${parts};[c0]null[out]`;
     const { spawn } = await import("node:child_process");
@@ -315,7 +326,7 @@ async function storyByScreen(page, file, docHeight, { outDir, id, retake3d = nul
     const shots = [];
     for (const [n, k] of kept.slice(0, 6).entries()) {
       const f = `${id}-shot${n}.jpg`;
-      await ff(["-i", k.f, "-vf", `scale=${DESKTOP.width}:-2`, "-q:v", "5", path.join(outDir, f)]);
+      await ff(["-i", k.f, "-vf", `scale=${vw}:-2`, "-q:v", "5", path.join(outDir, f)]);
       shots.push({ file: f, y: n * vh });
     }
     // Sections: consecutive screens with the same heading are one section.
@@ -329,7 +340,7 @@ async function storyByScreen(page, file, docHeight, { outDir, id, retake3d = nul
         return;
       }
       const { sig, ...v } = k.view;
-      sections.push({ y: i * vh, h: vh, x: 0, w: DESKTOP.width, kind: i === 0 ? "hero" : "content", ...v,
+      sections.push({ y: i * vh, h: vh, x: 0, w: vw, kind: i === 0 ? "hero" : "content", ...v,
         headingBox: v.headingBox ? { ...v.headingBox, y: v.headingBox.y + i * vh } : null, items: [], controls: [], itemNoun: "", hint: "story" });
     });
     // A screen with nothing to read (a logo wall, the very bottom) stays in the picture but isn't a section to show.
@@ -341,6 +352,7 @@ async function storyByScreen(page, file, docHeight, { outDir, id, retake3d = nul
 }
 
 async function capturePageWith(page, url, id, outDir, log, { get3d = null, have = [] } = {}) {
+  const view = page.viewportSize() || DESKTOP;
   await gotoAndSettle(page, url);
   // A link that lands on a page already taken (a redirect) is dropped before any work.
   if (have.some((u) => samePage(u, page.url()))) throw Object.assign(new Error(`lands on ${page.url()}, already captured`), { duplicate: true });
@@ -369,9 +381,9 @@ async function capturePageWith(page, url, id, outDir, log, { get3d = null, have 
       logo = await page.screenshot({ path: path.join(outDir, "logo.png"), omitBackground: true, clip: { x: Math.max(0, b.x - 4), y: Math.max(0, b.y - 4), width: b.w + 8, height: b.h + 8 } }).then(() => "logo.png", () => null);
     }
     // Positions on the page itself only hold for the first screen (it's the same in the picture).
-    const first = (arr) => arr.filter((x) => x.y + (x.h || 0) <= DESKTOP.height);
+    const first = (arr) => arr.filter((x) => x.y + (x.h || 0) <= view.height);
     return {
-      id, url: page.url(), image, width: DESKTOP.width, height: st.height, viewportHeight: DESKTOP.height, shots: st.shots, logo,
+      id, url: page.url(), image, width: view.width, height: st.height, viewportHeight: view.height, shots: st.shots, logo,
       ...info, headings: first(info.headings), sections: st.sections, ctas: first(info.ctas), screens: st.screens,
       ...(missing3d ? { needs3d: true } : {}),
     };
@@ -390,7 +402,7 @@ async function capturePageWith(page, url, id, outDir, log, { get3d = null, have 
       type: "jpeg",
       quality: 88,
       fullPage: true,
-      clip: { x: 0, y: 0, width: DESKTOP.width, height },
+      clip: { x: 0, y: 0, width: view.width, height },
     });
   } catch (e) {
     // Pages with 3D graphics can't always be captured in one piece: take it a screen at a time.
@@ -404,7 +416,7 @@ async function capturePageWith(page, url, id, outDir, log, { get3d = null, have 
 
   // Viewport-sized slices at CSS scale, used when a vision model writes the script.
   const shots = [];
-  for (let y = 0, n = 0; y < height && n < 6; y += DESKTOP.height, n++) {
+  for (let y = 0, n = 0; y < height && n < 6; y += view.height, n++) {
     const file = `${id}-shot${n}.jpg`;
     await page.screenshot({
       path: path.join(outDir, file),
@@ -412,7 +424,7 @@ async function capturePageWith(page, url, id, outDir, log, { get3d = null, have 
       quality: 70,
       scale: "css",
       fullPage: true,
-      clip: { x: 0, y, width: DESKTOP.width, height: Math.min(DESKTOP.height, height - y) },
+      clip: { x: 0, y, width: view.width, height: Math.min(view.height, height - y) },
     });
     shots.push({ file, y });
   }
@@ -440,9 +452,9 @@ async function capturePageWith(page, url, id, outDir, log, { get3d = null, have 
     id,
     url: page.url(),
     image,
-    width: DESKTOP.width,
+    width: view.width,
     height,
-    viewportHeight: DESKTOP.height,
+    viewportHeight: view.height,
     shots,
     logo,
     ...info,

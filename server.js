@@ -156,7 +156,7 @@ function videosToday(userId) {
   // Videos that failed or were stopped don't count: the person got nothing for them.
   return [...jobs.values()].filter((j) => ownerOf(j) === userId && j.status !== "failed" && j.status !== "stopped" && (j.createdAt || "") >= start).length;
 }
-const PUBLIC_FIELDS = ["stopRequested", "stoppedAt", "id", "url", "title", "status", "stage", "progress", "logs", "shots", "storyboard", "video", "duration", "options", "brand", "error", "createdAt", "updatedAt", "version", "queuePos", "direction", "share", "brandKit"];
+const PUBLIC_FIELDS = ["stopRequested", "stoppedAt", "id", "url", "title", "status", "stage", "progress", "logs", "shots", "storyboard", "video", "duration", "options", "brand", "error", "createdAt", "updatedAt", "version", "queuePos", "direction", "share", "brandKit", "shotFormat"];
 const pub = (j) => ({
   ...Object.fromEntries(PUBLIC_FIELDS.map((k) => [k, j[k]])),
   eta: etaFor(j),

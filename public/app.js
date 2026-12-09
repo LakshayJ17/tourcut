@@ -25,6 +25,17 @@ let es = null;
 let lastJob = null;
 let renderedKey = "";
 
+// A video re-made in another shape keeps its website shots, which were laid out for the
+// shape it was first made in: they fit the new shape but look smaller. Say so plainly.
+const SHAPE_NAME = { "16:9": "wide (16:9)", "9:16": "tall (9:16)", "1:1": "square (1:1)" };
+function syncFormatHint() {
+  const hint = document.getElementById("rr-format-hint");
+  if (!hint) return;
+  const shot = lastJob?.shotFormat || "16:9", pick = document.getElementById("rr-format").value;
+  hint.hidden = !lastJob?.storyboard || pick === shot;
+  hint.textContent = hint.hidden ? "" : `The website shots in this video were taken for a ${SHAPE_NAME[shot] || shot} video, so they'll look smaller in this shape. For the best fit, make a new video in ${pick}.`;
+}
+
 // ---------- options state (remembered between visits) ----------
 const DEFAULTS = { review: true, preset: "", aiDirect: true, sfx: true, live: true, length: 60, tone: "confident", writer: "auto", notes: "", format: "16:9", style: "dynamic", captionStyle: "karaoke", voice: "orig:aria", voiceFx: "natural", pitch: 0, speed: 1, music: "auto", fps: 30, resolution: "1080", quality: "high" };
 // Saved choices; "sitereel:opts" is the name from before the rename, read once and moved.
@@ -893,6 +904,7 @@ function update(job) {
     $("#rr-voice").value = job.options.voice;
     $("#rr-fx").value = job.options.voiceFx || "natural";
     $("#rr-format").value = job.options.format;
+    syncFormatHint();
     $("#rr-style").value = job.options.style || "dynamic";
     $("#rr-music").value = job.options.music || "auto";
     $("#rr-tone").value = job.options.tone || "confident";
@@ -1194,6 +1206,7 @@ const collectOptions = () => ({
 // script cards and the Style settings, like hand edits: nothing is made until the person
 // makes the new version, and Undo puts back what the AI changed.
 const AI_FIELDS = { voice: "#rr-voice", voiceFx: "#rr-fx", tone: "#rr-tone", music: "#rr-music", style: "#rr-style", format: "#rr-format", speed: "#rr-speed", captions: "#rr-captions", sfx: "#rr-sfx", resolution: "#rr-resolution" };
+document.getElementById("rr-format").addEventListener("change", syncFormatHint);
 const AI_SETTING_NAME = { voice: "voice", voiceFx: "voice style", tone: "tone", music: "music", style: "editing", format: "format", speed: "voice pace", captions: "captions", sfx: "sound effects", resolution: "sharpness" };
 let aiUndo = null;
 function setCard(card, f) {

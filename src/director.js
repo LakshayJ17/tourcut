@@ -27,7 +27,7 @@ export async function placesOf(capture, dir) {
   for (const p of capture.pages || []) {
     const secs = p.sections.filter((x) => x.kind !== "header" && x.kind !== "footer");
     for (const [i, sec] of secs.entries()) {
-      const h = Math.min(sec.h, 900);
+      const h = Math.min(sec.h, p.viewportHeight || 900);
       const H = p.height || 1;
       const empty = existsSync(path.join(dir, p.image)) ? await isBlank(path.join(dir, p.image), [0.08, Math.min(1, (sec.y + h * 0.14) / H), 0.84, Math.min(1, (h * 0.72) / H)]) : false;
       if (empty) continue;

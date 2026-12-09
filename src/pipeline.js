@@ -3,7 +3,7 @@ import { isBlank } from "./blank.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
-import { captureSite } from "./capture.js";
+import { captureSite, viewportFor } from "./capture.js";
 import { writeStoryboard, finalizeStoryboard, geometryFor } from "./script/index.js";
 import { wordsOf, overlap } from "./script/llm.js";
 import { synthesize, synthesizeGeminiScript, localStandIn, processVoice, VOICE_FX } from "./voice.js";
@@ -38,6 +38,7 @@ export async function runJob(job, ctx) {
   stage("capture", 0.02);
   const capture = await captureSite(job.url, dir, {
     maxPages: Number(opts.length) >= 120 ? 4 : Number(opts.length) >= 60 ? 3 : 2,
+    viewport: viewportFor(opts.format),
     log,
     onShot: (f) => {
       job.shots = [...(job.shots || []), f];
@@ -45,6 +46,8 @@ export async function runJob(job, ctx) {
     },
   });
   job.brand = capture.brand;
+  // The shape the website shots were taken for (they are laid out for it); kept for re-makes.
+  job.shotFormat = opts.format || "16:9";
   job.title = capture.brand.name;
   save();
 
@@ -247,7 +250,7 @@ export async function produce(job, capture, ctx) {
     captionStyle: opts.captionStyle || "pill",
     style: opts.style || "dynamic",
     brand: capture.brand,
-    pages: capture.pages.map((p) => ({ id: p.id, image: p.image, width: p.width, height: p.height })),
+    pages: capture.pages.map((p) => ({ id: p.id, image: p.image, width: p.width, height: p.height, viewportHeight: p.viewportHeight })),
     mobile: capture.mobile,
     scenes,
   });
@@ -368,7 +371,7 @@ async function showSomething(sc, { page, sections }, capture, dir, log) {
   const H = page.height || 1;
   for (const i of order) {
     const sec = sections[i];
-    const h = Math.min(sec.h, 900);
+    const h = Math.min(sec.h, page.viewportHeight || 900);
     const crop = [0.08, Math.min(1, (sec.y + h * 0.14) / H), 0.84, Math.min(1, (h * 0.72) / H)];
     if (await isBlank(path.join(dir, page.image), crop)) continue;
     sc.section = i;
@@ -436,7 +439,7 @@ export function previewTimeline(scenes, before, capture, opts) {
     captionStyle: opts.captionStyle || "pill",
     style: opts.style || "dynamic",
     brand: capture.brand,
-    pages: capture.pages.map((p) => ({ id: p.id, image: p.image, width: p.width, height: p.height })),
+    pages: capture.pages.map((p) => ({ id: p.id, image: p.image, width: p.width, height: p.height, viewportHeight: p.viewportHeight })),
     mobile: capture.mobile,
     scenes: out,
   };
