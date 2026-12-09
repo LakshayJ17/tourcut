@@ -424,6 +424,8 @@ sudo tar czf ~/tourcut-data-$(date +%F).tgz -C /home/tourcut/app data
 
 Videos in `output/` are covered by the cloud storage copy (section 6) if you set it up.
 
+> **Until the database move is done,** `data/` and the `job.json` file in each video's folder are the only record of accounts and videos. Back them up as above, before any server change. A move to a PostgreSQL database (Neon) is planned but not started; once it lands, accounts and video records will live there and this section will change.
+
 ### Updating
 
 ```bash
