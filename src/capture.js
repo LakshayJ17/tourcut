@@ -4,7 +4,7 @@ import { launchSiteBrowser, draws3d, hasBigCanvas, canvasOnScreen, tinyGray, gra
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { guardContext } from "./net-guard.js";
+import { guardContext, isPublicHost, privateAllowed } from "./net-guard.js";
 
 const DESKTOP = { width: 1440, height: 900 };
 const MAX_DESKTOP_HEIGHT = 7000; // css px (x2 DSF = 14000px image, under Chromium's 16384 limit)
@@ -48,6 +48,7 @@ export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, o
     const pages = [];
     const home = await capturePage(page, url, "p0", outDir, log);
     onShot(home.image);
+    const fontFiles = await saveBrandFonts(page, home.fonts, outDir, log).catch(() => []);
 
     // Visit a couple of key internal pages (features, pricing, ...) for richer footage.
     pages.push(home);
@@ -124,7 +125,8 @@ export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, o
       log(`[dev] Mobile capture skipped: ${e.message.split("\n")[0]}`);
     }
 
-    const brand = deriveBrand(home);
+    for (const p of pages) for (const sec of p.sections || []) sec.bullets = (sec.bullets || []).map(dropIconLetters);
+    const brand = { ...deriveBrand(home), fontFiles };
     const capture = { url: home.url, capturedAt: new Date().toISOString(), brand, pages, mobile };
     await fs.writeFile(path.join(outDir, "capture.json"), JSON.stringify(capture, null, 2));
     return capture;
@@ -886,6 +888,71 @@ function extractPageInfo() {
     bodyText,
     pageHeight: document.documentElement.scrollHeight,
   };
+}
+
+// The site's own fonts, so the video's words are set in the brand's typeface. Read from the
+// page's @font-face rules (same-origin sheets in the page, others fetched), Latin files only.
+const GENERIC_FONT = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-\w+|-apple-system|blinkmacsystemfont|arial|helvetica|helvetica neue|segoe ui|roboto|times new roman|georgia|inherit|initial)$/i;
+const firstFamily = (stack) => String(stack || "").split(",")[0].replace(/["']/g, "").trim();
+async function saveBrandFonts(page, fonts, outDir, log) {
+  const roles = { head: firstFamily(fonts?.heading), body: firstFamily(fonts?.body) };
+  const want = new Set(Object.values(roles).filter((f) => f && !GENERIC_FONT.test(f)).map((f) => f.toLowerCase()));
+  if (!want.size) return [];
+  const sheets = await page.evaluate(() => {
+    const out = [];
+    for (const sh of document.styleSheets) {
+      try { out.push({ href: sh.href || location.href, css: [...sh.cssRules].map((r) => r.cssText).join("\n") }); }
+      catch { if (sh.href) out.push({ href: sh.href, css: null }); }
+    }
+    return out;
+  }).catch(() => []);
+  const okUrl = async (u) => { try { const x = new URL(u); return x.protocol === "data:" || (/^https?:$/.test(x.protocol) && (privateAllowed() || (await isPublicHost(x.hostname)))); } catch { return false; } };
+  const get = async (u, max) => {
+    if (!(await okUrl(u))) return null;
+    if (u.startsWith("data:")) { const m = /^data:[^,]*;base64,(.*)$/.exec(u); return m ? Buffer.from(m[1], "base64") : null; }
+    const r = await page.request.get(u, { timeout: 15000 }).catch(() => null);
+    if (!r || !r.ok()) return null;
+    const b = await r.body().catch(() => null);
+    return b && b.length <= max ? b : null;
+  };
+  for (const sh of sheets) if (sh.css == null) sh.css = String((await get(sh.href, 3e6)) || "");
+  const faces = [];
+  for (const sh of sheets) {
+    for (const m of sh.css.matchAll(/@font-face\s*\{([^}]*)\}/gi)) {
+      const body = m[1];
+      const fam = (/font-family:\s*([^;]+)/i.exec(body)?.[1] || "").replace(/["']/g, "").trim();
+      if (!want.has(fam.toLowerCase())) continue;
+      const range = /unicode-range:\s*([^;]+)/i.exec(body)?.[1] || "";
+      if (range && !/U\+0{0,2}(00|20)/i.test(range)) continue; // not the Latin part of a split family
+      const urls = [...body.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)\s*(?:format\(\s*["']?([\w-]+)["']?\s*\))?/g)].map((u) => { try { return { url: new URL(u[1], sh.href).href, fmt: (u[2] || "") + " " + u[1] }; } catch { return null; } }).filter(Boolean);
+      const pick = urls.find((u) => /woff2/i.test(u.fmt)) || urls.find((u) => /woff/i.test(u.fmt)) || urls.find((u) => /ttf|truetype|otf|opentype/i.test(u.fmt));
+      if (!pick) continue;
+      const weight = (/font-weight:\s*([^;]+)/i.exec(body)?.[1] || "400").trim();
+      const style = (/font-style:\s*([^;]+)/i.exec(body)?.[1] || "normal").trim();
+      if (!faces.some((f) => f.url === pick.url && f.fam === fam)) faces.push({ fam, weight, style, url: pick.url, ext: /woff2/i.test(pick.fmt) ? "woff2" : /woff/i.test(pick.fmt) ? "woff" : /otf|opentype/i.test(pick.fmt) ? "otf" : "ttf" });
+    }
+  }
+  const out = [];
+  if (faces.length) await fs.mkdir(path.join(outDir, "fonts"), { recursive: true });
+  for (const f of faces.slice(0, 12)) {
+    const buf = await get(f.url, 2e6);
+    if (!buf) continue;
+    const file = `fonts/f${out.length}.${f.ext}`;
+    await fs.writeFile(path.join(outDir, file), buf);
+    for (const [role, name] of Object.entries(roles)) if (name.toLowerCase() === f.fam.toLowerCase()) out.push({ role, family: f.fam, weight: f.weight, style: f.style, file });
+  }
+  log(`[dev] Brand fonts: ${out.length ? [...new Set(out.map((f) => `${f.family} (${f.role})`))].join(", ") : "none found, using the built-in font"}`);
+  return out;
+}
+
+// Lists of logos often have a letter badge in front of each name ("GA Google Ads"): those
+// letters are a picture, not words. Dropped when they're just the initials of what follows.
+export function dropIconLetters(t) {
+  const m = /^([A-Z]{1,3})\s+(\S.*)$/.exec(String(t || ""));
+  if (!m || m[2][0].toUpperCase() !== m[1][0]) return t;
+  let i = 0;
+  for (const ch of m[2].toUpperCase()) if (ch === m[1][i]) i++;
+  return i === m[1].length ? m[2] : t;
 }
 
 function samePage(a, b) {

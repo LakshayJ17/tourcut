@@ -749,6 +749,9 @@ function applySceneEdits(j, list, capture) {
   });
 }
 
+// The video's built-in font, for the studio's live preview (the drawing page asks for it next to itself).
+app.use("/app/fonts", requireUser, express.static(path.join(root, "src", "compositor", "fonts"), { maxAge: "30d", fallthrough: false }));
+
 // The video's drawing page, for the studio's live preview. Only Tourcut's own pages may frame it.
 app.get("/app/compositor", requireUser, (req, res) => {
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
