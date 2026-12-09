@@ -45,7 +45,7 @@
   .spot { position: absolute; z-index: 40; }
 
   #captions { position: absolute; left: 0; right: 0; display: flex; justify-content: center; z-index: 100; }
-  #captions .cap { text-align: center; }
+  #captions .cap { text-align: center; position: relative; }
   #captions .w { display: inline-block; white-space: pre; }
   #leak { position: absolute; inset: -20%; z-index: 150; mix-blend-mode: screen; opacity: 0; will-change: opacity, transform; }
   #grain { position: absolute; inset: -64px; z-index: 200; mix-blend-mode: overlay; }
@@ -824,6 +824,17 @@ function sceneBg(s) {
   }
   return theme.bg;
 }
+// Word-by-word highlight: one colour for the whole video. The brand colour when it's vivid
+// and stands out on every scene a caption sits on (website shots are light); otherwise the
+// bright yellow of the style's tile.
+let _fill = "";
+function karaokeFill() {
+  if (_fill) return _fill;
+  const a = theme.accent, [r, g, b] = hexToRgb(a);
+  const sat = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+  const behind = new Set([theme.bg, "#f4f4f2", ...(D.scenes || []).map(sceneBg)]);
+  return (_fill = sat > 0.25 && [...behind].every((c) => contrast(a, c) >= 1.8) ? a : "#ffd84d");
+}
 let capInkFor = "";
 function renderCaption(c, vt, bgc) {
   const style = D.captionStyle || "pill";
@@ -841,8 +852,12 @@ function renderCaption(c, vt, bgc) {
       const words = c.text.split(/\s+/);
       const total = words.reduce((a, w) => a + w.length + 1, 0);
       let acc = 0;
+      // Word by word: one colour block that slides under the spoken word.
+      c._hl = style === "karaoke" ? el("div", "cap-hl", capBox, { position: "absolute", zIndex: 0, borderRadius: px(8 * u), opacity: 0 }) : null;
       c._w = words.map((w, i) => {
-        const span = el("span", "w", capBox); span.textContent = w + (i < words.length - 1 ? " " : "");
+        const span = el("span", "w", capBox, style === "karaoke" ? { position: "relative", zIndex: 1 } : {});
+        span.textContent = w;
+        if (i < words.length - 1) capBox.appendChild(document.createTextNode(" "));
         const t0 = c.start + (c.end - c.start) * (acc / total); acc += w.length + 1;
         return { span, t0 };
       });
@@ -853,16 +868,36 @@ function renderCaption(c, vt, bgc) {
   const p = easeOutCubic(range(vt, c.start - 0.05, c.start + 0.12));
   capBox.style.opacity = p;
   capBox.style.transform = `translateY(${(1 - p) * 10 * u}px)`;
-  if (style === "karaoke" || style === "bold") {
+  if (style === "karaoke") {
+    // The whole line is readable at once; the spoken word sits on a block of the brand's
+    // colour (yellow when that colour wouldn't stand out on this scene), and the block
+    // glides to each next word as it's said.
+    const fill = karaokeFill(), ink = lum(fill) > 0.45 ? "#0b0b0d" : "#ffffff";
+    let i = 0;
+    while (i + 1 < c._w.length && vt >= c._w[i + 1].t0) i++;
+    const box = (k) => { const s = c._w[k].span; return { x: s.offsetLeft, y: s.offsetTop, w: s.offsetWidth, h: s.offsetHeight }; };
+    const a = box(Math.max(0, i - 1)), b = box(i);
+    const m = i === 0 ? 1 : easeOutCubic(range(vt, c._w[i].t0 - 0.02, c._w[i].t0 + 0.09));
+    // A word on a new line jumps there rather than sliding across the gap.
+    const k = a.y === b.y ? m : 1;
+    const padX = 7 * u, padY = 1 * u;
+    Object.assign(c._hl.style, {
+      left: px(a.x + (b.x - a.x) * k - padX), top: px(b.y - padY),
+      width: px(a.w + (b.w - a.w) * k + padX * 2), height: px(b.h + padY * 2),
+      background: fill, opacity: easeOutCubic(range(vt, c.start, c.start + 0.12)),
+    });
+    // The word the block is mostly on takes the ink that reads on the block.
+    const on = i > 0 && k < 0.5 ? i - 1 : i;
+    c._w.forEach((w, j) => {
+      w.span.style.color = j === on ? ink : "";
+      w.span.style.textShadow = j === on ? "none" : "";
+    });
+  } else if (style === "bold") {
     c._w.forEach((w, i) => {
       const next = c._w[i + 1]?.t0 ?? c.end;
       const active = vt >= w.t0 && vt < next;
       const said = vt >= w.t0;
-      if (style === "karaoke") {
-        // Words come up to full strength as they're spoken, softly: no colour flashes.
-        w.span.style.color = "";
-        w.span.style.opacity = 0.5 + 0.5 * easeOutCubic(range(vt, w.t0 - 0.06, w.t0 + 0.14));
-      } else {
+      {
         // The whole phrase is readable at once; the spoken word lifts in the brand's highlight.
         const pop = bell(range(vt, w.t0, w.t0 + 0.22));
         w.span.style.opacity = 1;

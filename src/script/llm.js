@@ -223,7 +223,7 @@ export async function writeWithLLM(capture, opts, slots, chatJSON, log = () => {
 - voice: ${voiceList}
 - voice_effect: ${FX_CHOICES.map((k) => `${k} (${VOICE_FX[k].label})`).join(", ")}. Use "trailer" only for bold, dramatic brands.
 - editing: dynamic (zooms, whip pans) or smooth (calm)
-- captions: subtitles (the line in clean type, quiet and editorial), karaoke (the same type, each word brightening as it's spoken), bold (big uppercase social captions, for loud consumer brands and 9:16 feeds), or none (no captions: the picture and voice carry it, for calm premium brands)
+- captions: subtitles (the line in clean type, quiet and editorial), karaoke (the whole line in clean type, the spoken word on a colour block that glides from word to word: lively but still polished), bold (big uppercase social captions, for loud consumer brands and 9:16 feeds), or none (no captions: the picture and voice carry it, for calm premium brands)
 - why: one short sentence explaining the choices.
 A calm finance tool, a playful consumer app and a developer tool should get very different choices.`
     : "";
