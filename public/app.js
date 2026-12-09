@@ -1692,9 +1692,9 @@ function syncPicks() {
   $("#lib-sel-count").textContent = n ? `${n} selected` : "Select all";
   const ready = [...picked].filter((id) => readyIds.has(id)).length;
   $("#lib-dl").disabled = !ready;
-  $("#lib-dl").textContent = ready > 1 ? `Download ${ready}` : "Download";
   $("#lib-del").disabled = !n;
-  $("#lib-del").textContent = n > 1 ? `Delete ${n}` : "Delete";
+  // How many of the selected can actually be downloaded, when that's not all of them.
+  $("#lib-dl").title = ready < n ? `${ready} of ${n} are ready to download` : "Download the selected videos";
 }
 function initPicking() {
   $("#lib-select").addEventListener("click", () => setPicking(!picking));

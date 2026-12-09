@@ -23,12 +23,13 @@
 /* Select mode: tick videos, then download or delete them together. */
 .lib-select { border: 0; background: none; padding: 2px 7px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 500; color: var(--ink2); }
 .lib-select:hover, .lib-select:focus-visible { background: var(--paper2); color: var(--ink); }
-.lib-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 2px 8px 6px; padding: 6px 6px 6px 9px; border: 1px solid var(--rule); border-radius: 12px; background: var(--card); box-shadow: var(--sh-1); }
+.lib-bar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; margin: 2px 8px 6px; padding: 8px; border: 1px solid var(--rule); border-radius: 12px; background: var(--card); box-shadow: var(--sh-1); }
 .lib-bar[hidden] { display: none; }
-.lib-all { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink2); cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.lib-all input { width: 15px; height: 15px; margin: 0; accent-color: var(--solid); cursor: pointer; }
-.lib-acts { display: flex; gap: 6px; }
-.lib-acts .btn.sm { min-height: 28px; padding: 0 9px; font-size: 12.5px; }
+.lib-all { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 2px; font-size: 12.5px; color: var(--ink2); cursor: pointer; font-variant-numeric: tabular-nums; }
+.lib-all span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-all input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--solid); cursor: pointer; }
+.lib-acts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+.lib-acts .btn.sm { min-width: 0; min-height: 30px; padding: 0 8px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
 .it-check { display: none; flex: none; width: 17px; height: 17px; border-radius: 5px; border: 1.5px solid var(--rule2); background: var(--card); position: relative; transition: background 0.1s, border-color 0.1s; }
 .side.picking .it-check { display: block; }
 .side.picking .item { cursor: pointer; }

@@ -104,7 +104,31 @@ function requireAdmin(req, res, next) {
 }
 
 // ---------- pages ----------
-const page = (file) => (req, res) => res.sendFile(path.join(PUBLIC, file));
+// Pages are sent with their own .css/.js links stamped with each file's last change
+// (app.css?v=…), so after an update every browser loads the new files instead of a
+// copy it kept from before, with no manual reload needed.
+const stamped = new Map(); // file -> { key, html }
+async function stampLinks(file) {
+  const full = path.join(PUBLIC, file);
+  const html = await fs.readFile(full, "utf8");
+  const refs = [...new Set([...html.matchAll(/(?:href|src)="\/([\w-][\w./-]*\.(?:css|js))"/g)].map((m) => m[1]))];
+  const times = await Promise.all([full, ...refs.map((r) => path.join(PUBLIC, r))].map((f) => fs.stat(f).then((s) => s.mtimeMs, () => 0)));
+  const key = times.join(",");
+  const hit = stamped.get(file);
+  if (hit?.key === key) return hit.html;
+  let out = html;
+  refs.forEach((r, i) => {
+    const v = Math.round(times[i + 1]).toString(36);
+    out = out.replaceAll(`="/${r}"`, `="/${r}?v=${v}"`);
+  });
+  stamped.set(file, { key, html: out });
+  return out;
+}
+const page = (file) => async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "no-cache").type("html").send(await stampLinks(file));
+  } catch (e) { next(e); }
+};
 app.get("/", page("landing.html"));
 app.get("/login", (req, res) => (req.user ? res.redirect("/app") : page("login.html")(req, res)));
 app.get("/signup", (req, res) => (req.user ? res.redirect("/app") : page("signup.html")(req, res)));
