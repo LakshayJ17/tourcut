@@ -354,6 +354,8 @@ async function runOne({ job, kind }) {
       return;
     }
     console.error(e);
+    // Kept on disk too (data/errors.log, never shown to users) so the cause survives a restart.
+    fs.appendFile(path.join(root, "data", "errors.log"), `${new Date().toISOString()} ${job.id} ${kind}\n${String(e?.stack || e).slice(0, 4000)}\n\n`).catch(() => {});
     job.status = "failed";
     job.error = friendlyError(e);
     ctx.log(`[dev] Failed: ${e.message.split("\n")[0].slice(0, 400)}`);
@@ -1727,7 +1729,10 @@ async function organizeStorage() {
 // The writer avoids repeating the shot orders of the latest videos.
 for (const j of [...jobs.values()].filter((x) => x.storyboard?.scenes && x.storyboard.writer !== "builtin").sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || "")).slice(-6)) noteShape(j.storyboard.scenes);
 
-// Pick up videos the last run didn't finish (server restart, crash, sleep).
+// Pick up videos the last run didn't finish (server restart, crash, sleep). Runs only
+// once this process owns the port: a second copy started while one is still running
+// must not take over videos the first one is making.
+async function resumeInterrupted() {
 for (const j of interrupted.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""))) {
   const kind = j.runKind || (j.storyboard && j.video ? "produce" : "full");
   if (j.stopRequested) {
@@ -1748,9 +1753,17 @@ for (const j of interrupted.sort((a, b) => (a.createdAt || "").localeCompare(b.c
   console.log(`[${j.id.slice(0, 6)}] [dev] Resuming interrupted ${kind} job`);
   enqueue(j, kind);
 }
+}
 if (!auth.firstAdmin()) console.log("No admin account yet. Create one on this machine with:  npm run admin -- you@example.com");
 
-app.listen(PORT, "127.0.0.1", () => {
+app.listen(PORT, "127.0.0.1", (err) => {
+  // Express 5 also calls this when listening failed (with the error), so check first.
+  if (err) {
+    if (err.code === "EADDRINUSE") console.error(`\n  Tourcut is already running on port ${PORT}. Stop that copy first, then start again.\n`);
+    else console.error(err);
+    process.exit(1);
+  }
   console.log(`\n  Tourcut is running →  http://localhost:${PORT}\n`);
+  resumeInterrupted();
   warmUpVoice(); // downloads/loads the local voice model in the background
 });
