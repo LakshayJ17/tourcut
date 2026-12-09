@@ -320,13 +320,15 @@ export function geometryFor(scene, page, sec, capture) {
       g.scroll = [0, 0];
       break;
     case "browser": {
-      const from = clamp(sec.kind === "hero" ? 0 : sec.y - 40, 0, maxScroll);
-      const to = clamp(from + Math.min(Math.max(sec.h - vh * 0.6, 260), 900), 0, maxScroll);
+      // A scroll-story page is pictured screen by screen: the camera stays on its section's screens.
+      const story = sec.hint === "story";
+      const from = clamp(sec.kind === "hero" || story ? sec.y : sec.y - 40, 0, maxScroll);
+      const to = clamp(story ? from + Math.max(0, sec.h - vh) : from + Math.min(Math.max(sec.h - vh * 0.6, 260), 900), 0, maxScroll);
       g.scroll = [from, to];
       break;
     }
     case "split": {
-      const from = clamp(sec.y - 20, 0, maxScroll);
+      const from = clamp(sec.hint === "story" ? sec.y : sec.y - 20, 0, maxScroll);
       const to = clamp(sec.y + Math.max(0, Math.min(sec.h - vh, 600)), 0, maxScroll);
       g.scroll = [from, to];
       break;

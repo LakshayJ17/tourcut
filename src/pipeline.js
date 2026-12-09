@@ -265,6 +265,9 @@ export async function produce(job, capture, ctx) {
       log(`[dev] Live filming failed, using screenshots (${e.message.split("\n")[0].slice(0, 120)})`);
     }
   } else scenes.forEach((s) => delete s.live);
+  // A click or typing only means something when the real page answers it on screen. A shot
+  // shown as a still picture keeps its pointer moving but doesn't pretend to click.
+  for (const s of scenes) if (s.action && !s.live) { delete s.action; delete s.actionAt; }
 
   // Render
   const timeline = timelineOf();

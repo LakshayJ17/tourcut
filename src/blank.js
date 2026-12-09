@@ -21,6 +21,43 @@ export const draws3d = (browser) => withSoftware3d.has(browser);
 export const hasBigCanvas = (page) =>
   page.evaluate(() => [...document.querySelectorAll("canvas")].some((c) => { const r = c.getBoundingClientRect(); return r.width * r.height > innerWidth * innerHeight * 0.25; })).catch(() => false);
 
+// A tiny greyscale copy of a picture (64x40 bytes), for comparing two pictures cheaply.
+export function tinyGray(input) {
+  return new Promise((resolve) => {
+    const ff = spawn("ffmpeg", ["-v", "error", "-i", Buffer.isBuffer(input) ? "pipe:0" : input, "-vf", "scale=64:40", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]);
+    const chunks = [];
+    ff.stdout.on("data", (d) => chunks.push(d));
+    ff.on("error", () => resolve(null));
+    ff.on("close", () => { const b = Buffer.concat(chunks); resolve(b.length >= 64 * 40 ? b : null); });
+    if (Buffer.isBuffer(input)) ff.stdin.end(input);
+    ff.stdin.on("error", () => {});
+  });
+}
+// Average brightness difference (0..255) between two tiny copies.
+export const grayDiff = (a, b) => { if (!a || !b) return 255; let d = 0; for (let i = 0; i < a.length; i++) d += Math.abs(a[i] - b[i]); return d / a.length; };
+
+// Is a large canvas actually showing on the current screen (not scrolled away, faded out or
+// clipped by the part of the page holding it)? Those screens need the browser that draws 3D.
+export const canvasOnScreen = (page) =>
+  page.evaluate(() => {
+    for (const c of document.querySelectorAll("canvas")) {
+      const r = c.getBoundingClientRect();
+      let x0 = Math.max(0, r.left), y0 = Math.max(0, r.top), x1 = Math.min(innerWidth, r.right), y1 = Math.min(innerHeight, r.bottom);
+      let o = 1;
+      for (let a = c; a && a !== document.documentElement; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        if (cs.display === "none" || cs.visibility === "hidden") { o = 0; break; }
+        o *= +cs.opacity;
+        if (a !== c && (cs.overflow !== "visible" || cs.clipPath !== "none")) {
+          const q = a.getBoundingClientRect();
+          x0 = Math.max(x0, q.left); y0 = Math.max(y0, q.top); x1 = Math.min(x1, q.right); y1 = Math.min(y1, q.bottom);
+        }
+      }
+      if (o > 0.2 && x1 > x0 && y1 > y0 && (x1 - x0) * (y1 - y0) > innerWidth * innerHeight * 0.25) return true;
+    }
+    return false;
+  }).catch(() => false);
+
 // Share (0..1) of pixels close to the picture's typical brightness.
 // input: a file path or a Buffer (JPEG/PNG). crop: [x, y, w, h] in pixels, or fractions
 // of the picture when all four are <= 1.

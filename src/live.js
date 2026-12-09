@@ -103,33 +103,60 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
     for (const s of todo) {
       const page = capture.pages.find((p) => p.id === s.page) || capture.pages[0];
       const mobile = s.type === "phone";
-      const needs3d = mobile ? capture.mobile?.needs3d : page.needs3d;
-      if (needs3d) browser3d ??= await launchSiteBrowser(chromium);
-      const ctx = await (needs3d ? browser3d : browser).newContext(
-        mobile
-          ? { ...devices["iPhone 13"], deviceScaleFactor: mdsf, locale: "en-US" }
-          : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: dsfFor(s), locale: "en-US", colorScheme: "light" },
-      );
-      const outDir = path.join(dir, "live", s.id);
-      try {
+      // A page with a 3D scene usually has it in one part only (the top): each shot is opened
+      // in the normal, faster browser first and moves to the 3D one only if its own view
+      // comes out blank there.
+      const may3d = mobile ? capture.mobile?.needs3d : page.needs3d;
+      // Scroll-story pages are pictured as distinct screens: a place in the picture maps back
+      // to where that screen is on the real page.
+      const screens = mobile ? null : page.screens;
+      const toDoc = (y) => { if (!screens?.length) return y; let k = screens[0]; for (const x of screens) if (x.y <= y) k = x; return k.docY + (y - k.y); };
+      const curve0 = scrollCurve(s, dyn);
+      const curve = (t) => toDoc(curve0(t));
+      const open = async (b) => {
+        const ctx = await b.newContext(
+          mobile
+            ? { ...devices["iPhone 13"], deviceScaleFactor: mdsf, locale: "en-US" }
+            : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: dsfFor(s), locale: "en-US", colorScheme: "light" },
+        );
         await guardContext(ctx);
         const tab = await ctx.newPage();
         ctx.on("page", (p) => p !== tab && p.close().catch(() => {})); // no pop-ups or new tabs
-        const { width: vw, height: vh } = tab.viewportSize();
         await gotoAndSettle(tab, mobile ? capture.pages[0].url : page.url);
         await dismissOverlays(tab);
         await tab.addStyleTag({ content: "html, body { scroll-behavior: auto !important; } ::-webkit-scrollbar { display: none; }" }).catch(() => {});
         await tab.mouse.move(mobile ? 1 : 1430, mobile ? 1 : 890);
-        const curve = scrollCurve(s, dyn);
-        // Returns where the page actually is (it can't scroll past the bottom).
-        const scrollTo = (y) => tab.evaluate((y) => (window.scrollTo({ top: y, left: 0, behavior: "instant" }), window.scrollY), Math.round(y));
+        return { ctx, tab };
+      };
+      // Returns where the page actually is (it can't scroll past the bottom).
+      const scrollIn = (tab, y) => tab.evaluate((y) => (window.scrollTo({ top: y, left: 0, behavior: "instant" }), window.scrollY), Math.round(y));
+      const viewBlank = async (tab) => { const p = await tab.screenshot({ type: "jpeg", quality: 50, scale: "css" }).catch(() => null); return !p || (await isBlank(p)); };
+      const outDir = path.join(dir, "live", s.id);
+      let ctx = null, tab = null;
+      try {
+      ({ ctx, tab } = await open(browser));
+      if (may3d) {
+        let blank = false;
+        for (const y of [curve(0), curve(s.dur + T)]) {
+          await scrollIn(tab, y);
+          await tab.waitForTimeout(1500);
+          if (await viewBlank(tab)) { blank = true; break; }
+        }
+        if (blank) {
+          log(`[dev] ${s.id}: this part of the page has a 3D scene; filming it with 3D drawing`);
+          await ctx.close().catch(() => {});
+          browser3d ??= await launchSiteBrowser(chromium);
+          ({ ctx, tab } = await open(browser3d));
+        }
+      }
+        const { width: vw, height: vh } = tab.viewportSize();
+        const scrollTo = (y) => scrollIn(tab, y);
         await scrollTo(curve(0));
         await tab.waitForTimeout(1200); // let the first view's images and reveals settle
         await dismissOverlays(tab);
         // Some views take longer to draw (3D scenes, late-loading pictures): wait up to ~6 s.
         for (let tries = 0; tries < 6; tries++) {
-          const probe = await tab.screenshot({ type: "jpeg", quality: 50, scale: "css" }).catch(() => null);
-          if (!probe || !(await isBlank(probe))) break;
+          if (!(await viewBlank(tab))) break;
           if (tries === 0) log(`[dev] ${s.id}: the page hasn't drawn yet, waiting`);
           await tab.waitForTimeout(1000);
         }
@@ -150,7 +177,8 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
         for (let k = 0; k < n; k++) {
           const lt = k / FPS;
           const y = curve(lt);
-          const at = await scrollTo(y);
+          const atDoc = await scrollTo(y);
+          const at = atDoc - y + curve0(lt); // in the picture's terms, as the planned positions are
           if (hi < hovers.length && lt >= hovAt[hi] - 0.3) {
             const h = hovers[hi++];
             await tab.mouse.move(h.x, h.y - at, { steps: 6 }).catch(() => {});
@@ -171,7 +199,7 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
           }
           // An explicit clip with scale = device pixel ratio (without it CDP returns CSS-pixel size).
           // Clip coordinates are in the document, so the clip must follow the scroll position.
-          const shot = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 92, optimizeForSpeed: true, clip: { x: 0, y: at, width: vw, height: vh, scale: mobile ? mdsf : dsfFor(s) } });
+          const shot = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 92, optimizeForSpeed: true, clip: { x: 0, y: atDoc, width: vw, height: vh, scale: mobile ? mdsf : dsfFor(s) } });
           await fs.writeFile(path.join(outDir, `f${String(k).padStart(4, "0")}.jpg`), Buffer.from(shot.data, "base64"));
           // After a few frames we know how slow capture is: slow the page's own
           // animations and videos by the same factor so they play at real speed.
@@ -192,10 +220,16 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
         if (typing) await typing;
         // Nobody watches the footage before it's used: check it. If most of it is blank
         // (the site never drew, or went blank mid-shot), the shot uses the screenshot instead.
-        const picks = [0.15, 0.5, 0.85].map((f) => path.join(outDir, `f${String(Math.min(n - 1, Math.floor(n * f))).padStart(4, "0")}.jpg`));
-        const blanks = (await Promise.all(picks.map((f) => isBlank(f)))).filter(Boolean).length;
-        if (blanks >= 2) {
-          log(`[dev] Live footage for ${s.id} came out blank (${blanks}/3 checks); using a screenshot instead`);
+        // Checked every ~0.4 s: a page can go blank for a moment (a scroll story between its
+        // steps), and a second of empty screen in a video looks broken.
+        const every = Math.max(1, Math.round(FPS * 0.4));
+        const idx = [];
+        for (let k = 0; k < n; k += every) idx.push(k);
+        const blank = await Promise.all(idx.map((k) => isBlank(path.join(outDir, `f${String(k).padStart(4, "0")}.jpg`))));
+        const blanks = blank.filter(Boolean).length;
+        const run = blank.some((b, i) => b && blank[i + 1]);
+        if (run || blanks >= Math.max(2, blank.length / 3)) {
+          log(`[dev] Live footage for ${s.id} goes blank (${blanks}/${blank.length} checks); using a screenshot instead`);
           delete s.live;
           await fs.rm(outDir, { recursive: true, force: true }).catch(() => {});
           continue;
@@ -206,7 +240,7 @@ export async function recordLive(scenes, capture, dir, { style = "dynamic", fps:
         log(`[dev] Live footage for ${s.id} failed, using a screenshot instead (${e.message.split("\n")[0].slice(0, 120)})`);
         delete s.live;
       } finally {
-        await ctx.close().catch(() => {});
+        await ctx?.close().catch(() => {});
       }
     }
   } finally {

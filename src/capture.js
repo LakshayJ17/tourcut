@@ -1,6 +1,6 @@
 // Captures a real website: high-resolution desktop + mobile screenshots,
 // page structure (sections, headings, CTAs), brand colors, fonts and logo.
-import { launchSiteBrowser, draws3d, hasBigCanvas } from "./blank.js";
+import { launchSiteBrowser, draws3d, hasBigCanvas, canvasOnScreen, tinyGray, grayDiff, isBlank, flatShare, VIEW_MIDDLE } from "./blank.js";
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -9,6 +9,7 @@ import { guardContext } from "./net-guard.js";
 const DESKTOP = { width: 1440, height: 900 };
 const MAX_DESKTOP_HEIGHT = 7000; // css px (x2 DSF = 14000px image, under Chromium's 16384 limit)
 const MAX_MOBILE_HEIGHT = 5000; // css px (x3 DSF = 15000px)
+const MAX_STORY_SCREENS = 14; // a scroll-story page is kept as at most this many distinct screens
 
 export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, onShot = () => {} } = {}) {
   await fs.mkdir(outDir, { recursive: true });
@@ -23,26 +24,36 @@ export async function captureSite(url, outDir, { maxPages = 3, log = () => {}, o
     const page = await desktopPage(browser);
     let page3d = null;
     // A page with a 3D scene is captured again in a browser that can draw it.
+    // A page that is opened in the 3D browser just for a few of its screens.
+    const get3d = async (url) => {
+      browser3d ??= await launchSiteBrowser(chromium);
+      page3d ??= await desktopPage(browser3d);
+      await gotoAndSettle(page3d, url);
+      await dismissOverlays(page3d);
+      return page3d;
+    };
     const capturePage = async (_p, url, id, outDir, log) => {
       try {
-        return await capturePageWith(page, url, id, outDir, log);
+        return await capturePageWith(page, url, id, outDir, log, { get3d, have: pages.map((p) => p.url) });
       } catch (e) {
         if (!e.needs3d) throw e;
         log(`[dev] ${url} has a 3D scene; capturing it with 3D drawing`);
         browser3d ??= await launchSiteBrowser(chromium);
         page3d ??= await desktopPage(browser3d);
-        return { ...(await capturePageWith(page3d, url, id, outDir, log)), needs3d: true };
+        return { ...(await capturePageWith(page3d, url, id, outDir, log, { have: pages.map((p) => p.url) })), needs3d: true };
       }
     };
 
     log("Visiting your website");
+    const pages = [];
     const home = await capturePage(page, url, "p0", outDir, log);
     onShot(home.image);
 
     // Visit a couple of key internal pages (features, pricing, ...) for richer footage.
-    const pages = [home];
-    const candidates = rankInternalLinks(home.navLinks, home.url).slice(0, Math.max(0, maxPages - 1));
+    pages.push(home);
+    const candidates = rankInternalLinks(home.navLinks, home.url);
     for (const link of candidates) {
+      if (pages.length >= maxPages) break;
       try {
         log(`Looking at the ${String(link.text || "next").slice(0, 40)} page`);
         const p = await capturePage(page, link.href, `p${pages.length}`, outDir, log);
@@ -129,10 +140,9 @@ export async function gotoAndSettle(page, url) {
   await page.waitForTimeout(800);
 }
 
-// The page a screen at a time, joined into one tall picture. Small fixed and sticky parts
-// (headers, chat buttons, cookie strips) are hidden after the first screen so they don't
-// repeat. Big ones stay: on pages told as a scroll story the content itself is a pinned
-// panel, and hiding it would leave whole screens empty.
+// The page a screen at a time, joined into one tall picture. Fixed and sticky parts are
+// hidden once photographed so they don't repeat: small ones (headers, chat buttons) after
+// the first screen, big pinned panels (scroll-story pages) after the screen that shows them whole.
 async function screenByScreen(page, file, height) {
   const vh = page.viewportSize()?.height || DESKTOP.height;
   const tmp = await fs.mkdtemp(path.join(path.dirname(file), ".tiles-"));
@@ -145,15 +155,22 @@ async function screenByScreen(page, file, height) {
       const f = path.join(tmp, `t${i}.jpg`);
       await page.screenshot({ path: f, type: "jpeg", quality: 92 });
       tiles.push({ f, cut: y - top, keep: Math.min(vh - (y - top), height - y) });
-      if (i === 0)
-        await page.evaluate(() => {
-          for (const el of document.querySelectorAll("body *")) {
-            const p = getComputedStyle(el).position;
-            if (p !== "fixed" && p !== "sticky") continue;
-            if (el.getBoundingClientRect().height >= innerHeight * 0.5) continue;
-            (el.dataset.tcHidden = "1"), el.style.setProperty("visibility", "hidden", "important");
+      // After each screen: small pinned parts go (they'd repeat on every screen); a big pinned
+      // panel goes once it has been photographed whole, so it appears once, not on every screen.
+      await page.evaluate(() => {
+        for (const el of document.querySelectorAll("body *")) {
+          if (el.dataset.tcHidden) continue;
+          const p = getComputedStyle(el).position;
+          if (p !== "fixed" && p !== "sticky") continue;
+          const r = el.getBoundingClientRect();
+          if (r.height >= innerHeight * 0.5) {
+            // A pinned background (3D scene, video, picture) is behind the page all the way down: it stays.
+            if (el.matches("canvas, video, img, picture") || (el.querySelector("canvas, video") && !el.querySelector("h1, h2, h3, p"))) continue;
+            if (!(r.top >= -2 && r.bottom <= innerHeight + 2)) continue;
           }
-        });
+          (el.dataset.tcHidden = "1"), el.style.setProperty("visibility", "hidden", "important");
+        }
+      });
     }
     // Join with ffmpeg: each tile trimmed to the part not already covered by the one before.
     const dpr = await page.evaluate(() => window.devicePixelRatio || 1);
@@ -173,16 +190,191 @@ async function screenByScreen(page, file, height) {
   }
 }
 
-async function capturePageWith(page, url, id, outDir, log) {
+// Pages told as a scroll story: big panels stay pinned while a long stretch of page scrolls
+// past, and what they show changes as you scroll (steps light up, words swap, a demo plays).
+// A picture of the page's layout shows none of that, so these pages are taken the way a
+// visitor sees them: one screen per scroll position, repeats dropped.
+const isScrollStory = (page) =>
+  page.evaluate(() => [...document.querySelectorAll("body *")].some((e) => {
+    if (getComputedStyle(e).position !== "sticky") return false;
+    const r = e.getBoundingClientRect(), c = e.parentElement?.getBoundingClientRect();
+    return r.height >= innerHeight * 0.5 && !!c && c.height >= r.height * 1.8;
+  })).catch(() => false);
+
+// What a visitor reads on the current screen: its main heading, sentences and short items.
+function readScreen() {
+  const vis = (e) => {
+    const r = e.getBoundingClientRect();
+    if (r.bottom < 40 || r.top > innerHeight - 20 || r.width < 2 || r.height < 2) return false;
+    let o = 1;
+    for (let a = e; a; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      if (cs.visibility === "hidden" || cs.display === "none") return false;
+      o *= +cs.opacity;
+    }
+    return o >= 0.5;
+  };
+  const skip = (e) => {
+    if (e.closest("nav, [role=dialog], [aria-modal=true], [class*=cookie i], [id*=cookie i], [class*=consent i]")) return true;
+    const edge = e.closest("header, footer");
+    return !!edge && !edge.parentElement?.closest("section, article");
+  };
+  const txt = (e) => (e.innerText || "").replace(/\s+/g, " ").trim();
+  const heads = [...document.querySelectorAll("h1, h2, h3")]
+    .filter((e) => vis(e) && !skip(e) && txt(e).length > 1)
+    .map((e) => ({ e, t: txt(e), fs: parseFloat(getComputedStyle(e).fontSize) || 0, r: e.getBoundingClientRect() }))
+    .sort((a, b) => b.fs - a.fs || a.r.top - b.r.top);
+  const h = heads[0];
+  const paras = [...document.querySelectorAll("p")].filter((e) => vis(e) && !skip(e)).map(txt).filter((t) => t.length > 25 && t.length < 400);
+  const bullets = [...new Set([...document.querySelectorAll("li, h4, h3")].filter((e) => vis(e) && !skip(e)).map(txt).filter((t) => t.length > 3 && t.length < 70 && t !== h?.t))].slice(0, 8);
+  return {
+    heading: h ? h.t.slice(0, 140) : "",
+    headingTag: h ? h.e.tagName.toLowerCase() : "",
+    headingBox: h ? { x: Math.round(h.r.left), y: Math.round(h.r.top), w: Math.round(h.r.width), h: Math.round(h.r.height) } : null,
+    text: paras.slice(0, 4).map((t) => (/[.!?:]$/.test(t) ? t : t + ".")).join(" ").slice(0, 600),
+    bullets,
+    sig: [h?.t || "", ...paras.slice(0, 3), ...bullets].join("|"),
+  };
+}
+
+// Returns the sections (one per distinct screen, a pinned panel's screens grouped under its
+// heading) and the map from the joined picture back to the real page ({ y, docY } per screen).
+async function storyByScreen(page, file, docHeight, { outDir, id, retake3d = null, log = () => {} }) {
+  const vh = page.viewportSize()?.height || DESKTOP.height;
+  const tmp = await fs.mkdtemp(path.join(path.dirname(file), ".story-"));
+  const kept = [];
+  try {
+    for (let y = 0, i = 0; y < docHeight && kept.length < MAX_STORY_SCREENS; y += vh, i++) {
+      const top = Math.min(y, Math.max(0, docHeight - vh));
+      await page.evaluate((t) => window.scrollTo(0, t), top);
+      // Words often fade in as they arrive: wait until what the screen says stops changing.
+      await page.waitForTimeout(500);
+      let view = await page.evaluate(readScreen);
+      for (let tries = 0; tries < 4; tries++) {
+        await page.waitForTimeout(450);
+        const again = await page.evaluate(readScreen);
+        const settled = again.sig === view.sig;
+        view = again;
+        if (settled && view.sig) break;
+      }
+      const f = path.join(tmp, `t${i}.jpg`);
+      await page.screenshot({ path: f, type: "jpeg", quality: 90 });
+      // This screen shows the 3D scene, which this browser can't draw: take it in one that can.
+      if (retake3d && (await canvasOnScreen(page))) {
+        try {
+          const p3 = (retake3d.page ??= await retake3d());
+          await p3.evaluate((t) => window.scrollTo(0, t), top);
+          await p3.waitForTimeout(1500);
+          for (let tries = 0; tries < 5 && (await isBlank(await p3.screenshot({ type: "jpeg", quality: 50, scale: "css" }))); tries++) await p3.waitForTimeout(1000);
+          if (i > 0) await p3.evaluate(() => { for (const el of document.querySelectorAll("body *")) { const p = getComputedStyle(el).position; if ((p === "fixed" || p === "sticky") && el.getBoundingClientRect().height < innerHeight * 0.5) el.style.setProperty("visibility", "hidden", "important"); } });
+          const f3 = f.replace(/\.jpg$/, "-3d.jpg");
+          await p3.screenshot({ path: f3, type: "jpeg", quality: 90 });
+          // Kept only when it clearly shows more (the scene drawn, not a page still catching up).
+          const [plain, drawn] = await Promise.all([flatShare(f, VIEW_MIDDLE), flatShare(f3, VIEW_MIDDLE)]);
+          if (drawn < plain - 0.05) {
+            await fs.rename(f3, f);
+            log(`[dev] Screen at ${top}px shows a 3D scene; taken with 3D drawing`);
+          }
+        } catch (e) {
+          log(`[dev] 3D retake at ${top}px failed: ${String(e.message).split("\n")[0].slice(0, 80)}`);
+        }
+      }
+      const gray = await tinyGray(f);
+      const last = kept.at(-1);
+      // Dropped: a screen that looks and reads like the one before it, an empty screen, and a
+      // pinned panel's fourth screen onwards (three are enough to show it change).
+      const same = last && view.sig === last.view.sig && grayDiff(gray, last.gray) < 6;
+      const run = view.heading ? kept.slice(-3).filter((k) => k.view.heading === view.heading).length : 0;
+      const empty = !view.heading && !view.text && (await isBlank(f));
+      if (!same && run < 3 && !empty) kept.push({ f, docY: top, view, gray });
+      if (i === 0)
+        await page.evaluate(() => {
+          for (const el of document.querySelectorAll("body *")) {
+            const p = getComputedStyle(el).position;
+            if ((p === "fixed" || p === "sticky") && el.getBoundingClientRect().height < innerHeight * 0.5) (el.dataset.tcHidden = "1"), el.style.setProperty("visibility", "hidden", "important");
+          }
+        });
+      if (top + vh >= docHeight) break;
+    }
+    // Joined at 1.5x (not 2x): a story page is tall, and the picture is held in memory while the video renders.
+    const W = Math.round(DESKTOP.width * 1.5);
+    const parts = kept.map((k, i) => `[${i}:v]scale=${W}:-2[c${i}]`).join(";");
+    const graph = kept.length > 1 ? `${parts};${kept.map((_, i) => `[c${i}]`).join("")}vstack=inputs=${kept.length}[out]` : `${parts};[c0]null[out]`;
+    const { spawn } = await import("node:child_process");
+    const ff = (args) => new Promise((resolve, reject) => {
+      const p = spawn("ffmpeg", ["-v", "error", "-y", ...args]);
+      let err = "";
+      p.stderr.on("data", (d) => (err += d));
+      p.on("close", (c) => (c === 0 ? resolve() : reject(new Error(`joining screens failed: ${err.slice(0, 200)}`))));
+      p.on("error", reject);
+    });
+    await ff([...kept.flatMap((k) => ["-i", k.f]), "-filter_complex", graph, "-map", "[out]", "-frames:v", "1", "-q:v", "3", file]);
+    // Screen-sized pictures for a script writer that looks at the site.
+    const shots = [];
+    for (const [n, k] of kept.slice(0, 6).entries()) {
+      const f = `${id}-shot${n}.jpg`;
+      await ff(["-i", k.f, "-vf", `scale=${DESKTOP.width}:-2`, "-q:v", "5", path.join(outDir, f)]);
+      shots.push({ file: f, y: n * vh });
+    }
+    // Sections: consecutive screens with the same heading are one section.
+    const sections = [];
+    kept.forEach((k, i) => {
+      const prev = sections.at(-1);
+      if (prev && k.view.heading && prev.heading === k.view.heading) {
+        prev.h += vh;
+        prev.bullets = [...new Set([...prev.bullets, ...k.view.bullets])].slice(0, 8);
+        if (!prev.text) prev.text = k.view.text;
+        return;
+      }
+      const { sig, ...v } = k.view;
+      sections.push({ y: i * vh, h: vh, x: 0, w: DESKTOP.width, kind: i === 0 ? "hero" : "content", ...v,
+        headingBox: v.headingBox ? { ...v.headingBox, y: v.headingBox.y + i * vh } : null, items: [], controls: [], itemNoun: "", hint: "story" });
+    });
+    // A screen with nothing to read (a logo wall, the very bottom) stays in the picture but isn't a section to show.
+    return { sections: sections.filter((x, i) => i === 0 || x.heading || x.text), screens: kept.map((k, i) => ({ y: i * vh, docY: k.docY })), height: kept.length * vh, shots };
+  } finally {
+    await page.evaluate(() => document.querySelectorAll("[data-tc-hidden]").forEach((el) => (el.style.removeProperty("visibility"), delete el.dataset.tcHidden))).catch(() => {});
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function capturePageWith(page, url, id, outDir, log, { get3d = null, have = [] } = {}) {
   await gotoAndSettle(page, url);
-  if (!draws3d(page.context().browser()) && (await hasBigCanvas(page))) throw Object.assign(new Error("needs 3D drawing"), { needs3d: true });
+  // A link that lands on a page already taken (a redirect) is dropped before any work.
+  if (have.some((u) => samePage(u, page.url()))) throw Object.assign(new Error(`lands on ${page.url()}, already captured`), { duplicate: true });
+  // A 3D scene this browser can't draw: the page is taken again in one that can. A scroll
+  // story is the exception: it stays here (fast), and only its screens showing the scene
+  // are retaken with 3D drawing.
+  const missing3d = !draws3d(page.context().browser()) && (await hasBigCanvas(page));
+  const story = await isScrollStory(page);
+  if (missing3d && !(story && get3d)) throw Object.assign(new Error("needs 3D drawing"), { needs3d: true });
   await dismissOverlays(page);
   await autoScroll(page, MAX_DESKTOP_HEIGHT);
   await dismissOverlays(page);
 
   const info = await page.evaluate(extractPageInfo);
-  const height = Math.min(info.pageHeight, MAX_DESKTOP_HEIGHT);
   const image = `${id}-desktop.jpg`;
+  if (story) {
+    log("[dev] Page is a scroll story; capturing it screen by screen as a visitor sees it");
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(400);
+    await dismissOverlays(page); // banners that arrived late
+    const st = await storyByScreen(page, path.join(outDir, image), info.pageHeight, { outDir, id, retake3d: missing3d ? () => get3d(url) : null, log });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    let logo = null;
+    if (id === "p0" && info.logoBox) {
+      const b = info.logoBox;
+      logo = await page.screenshot({ path: path.join(outDir, "logo.png"), omitBackground: true, clip: { x: Math.max(0, b.x - 4), y: Math.max(0, b.y - 4), width: b.w + 8, height: b.h + 8 } }).then(() => "logo.png", () => null);
+    }
+    // Positions on the page itself only hold for the first screen (it's the same in the picture).
+    const first = (arr) => arr.filter((x) => x.y + (x.h || 0) <= DESKTOP.height);
+    return {
+      id, url: page.url(), image, width: DESKTOP.width, height: st.height, viewportHeight: DESKTOP.height, shots: st.shots, logo,
+      ...info, headings: first(info.headings), sections: st.sections, ctas: first(info.ctas), screens: st.screens,
+      ...(missing3d ? { needs3d: true } : {}),
+    };
+  }
+  const height = Math.min(info.pageHeight, MAX_DESKTOP_HEIGHT);
   // A big 3D canvas (WebGL hero) stops drawing when the page is stretched for a one-piece
   // screenshot, so those pages are taken a screen at a time from the start.
   const big3d = await page.evaluate(() => [...document.querySelectorAll("canvas")].some((c) => { const r = c.getBoundingClientRect(); return r.width * r.height > innerWidth * innerHeight * 0.4; })).catch(() => false);
@@ -291,7 +483,11 @@ export async function dismissOverlays(page) {
         // A full-screen fixed layer can also be the page's own background (a 3D scene, a
         // video, a picture behind the content): those stay. Only layers on top are removed.
         const backdrop = el.matches("canvas, video, img, picture, svg") || el.querySelector("canvas, video") || cs.pointerEvents === "none" || (parseInt(cs.zIndex) || 0) <= 0;
-        if (re.test(id) || (big && !isHeader && !backdrop) || (el.tagName === "IFRAME" && r.top > window.innerHeight * 0.5)) {
+        // A layer holding the page's own headline is the page (a pinned hero), not a pop-up.
+        const content = !!el.querySelector("h1") || el.querySelectorAll("h2").length >= 2;
+        // A small pinned box that talks about cookies is a consent banner, whatever it's called.
+        const consent = r.height < window.innerHeight * 0.5 && /\bcookies?\b/i.test(el.innerText || "") && !el.querySelector("h1");
+        if (re.test(id) || consent || (big && !isHeader && !backdrop && !content) || (el.tagName === "IFRAME" && r.top > window.innerHeight * 0.5)) {
           el.style.setProperty("display", "none", "important");
         }
       }
@@ -598,8 +794,19 @@ function extractPageInfo() {
   for (const sec of sections) sec.controls = pageControls.filter((c) => c.y >= sec.y && c.y < sec.y + sec.h);
 
   // CTAs / buttons
+  // Not page buttons: those in cookie/consent banners, and in pinned layers other than the
+  // top header (chat widgets, bottom banners), which aren't part of the page itself.
+  const notPage = (el) => {
+    if (el.closest("[class*=cookie i], [id*=cookie i], [class*=consent i], [id*=consent i], [aria-modal=true], [role=dialog]")) return true;
+    if (/cookie|consent/i.test(el.innerText || "")) return true;
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      const p = getComputedStyle(n).position;
+      if (p === "fixed" || p === "sticky") { const r = n.getBoundingClientRect(); return r.top > 120 && r.height < innerHeight * 0.5; }
+    }
+    return false;
+  };
   const ctas = [...document.querySelectorAll("a, button")]
-    .filter(visible)
+    .filter((el) => visible(el) && !notPage(el))
     .map((el) => {
       const cs = getComputedStyle(el);
       const bg = parseColor(cs.backgroundColor);
