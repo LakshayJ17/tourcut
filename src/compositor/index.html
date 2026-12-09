@@ -189,9 +189,10 @@ window.__init = async function (data) {
   const cs = data.captionStyle || "pill";
   // Bold: big social captions on a dark backing, so they read on light and busy frames alike.
   if (cs === "bold") Object.assign(capBox.style, { fontSize: px((VERT ? 60 : 50) * u), fontWeight: 850, letterSpacing: "-0.01em", lineHeight: 1.14, color: "#fff", maxWidth: px(W * (VERT ? 0.86 : 0.7)), padding: `${12 * u}px ${26 * u}px`, borderRadius: px(16 * u), background: "rgba(10,10,12,.74)", textShadow: "none", textTransform: "uppercase" });
-  // Clean (default): the brand's text face at a medium weight on a soft frosted bar, which
-  // reads on light and dark frames without looking like automatic subtitles.
-  else Object.assign(capBox.style, { fontFamily: FONT_BODY, fontSize: px((VERT ? 42 : 33) * u), fontWeight: 500, lineHeight: 1.32, padding: `${12 * u}px ${28 * u}px`, borderRadius: px(18 * u), maxWidth: px(W * (VERT ? 0.84 : 0.6)), background: "rgba(16,16,18,.58)", backdropFilter: `blur(${20 * u}px) saturate(1.5)`, webkitBackdropFilter: `blur(${20 * u}px) saturate(1.5)`, border: `${Math.max(1, u)}px solid rgba(255,255,255,.12)`, boxShadow: `0 ${12 * u}px ${36 * u}px rgba(0,0,0,.16)`, color: "#fff", letterSpacing: "0.003em", textShadow: `0 ${u}px ${2 * u}px rgba(0,0,0,.18)` });
+  // Subtitles and word-by-word: no box. The line is set in the brand's text face, in the
+  // ink of the scene it sits on (dark on light scenes, white on dark ones), with a soft halo
+  // of that scene's own colour so it stays readable over a busy picture.
+  else Object.assign(capBox.style, { fontFamily: FONT_BODY, fontSize: px((VERT ? 44 : 36) * u), fontWeight: 560, lineHeight: 1.28, padding: `${6 * u}px ${14 * u}px`, maxWidth: px(W * (VERT ? 0.84 : 0.62)), background: "none", letterSpacing: "-0.005em" });
   capEl.style.display = data.captions ? "flex" : "none";
 
   // Light leak: warm film flare used on a few transitions.
@@ -347,6 +348,9 @@ function buildScene(s, imgs, ghost) {
   };
   const page = D.pages.find((p) => p.id === s.page) || D.pages[0];
   const img = imgs[page.id];
+  // Website shots fill most of the frame: captions there sit on the site itself, so their
+  // ink follows the site's colour where the caption falls (the lower part of the view).
+  if ((s.type === "browser" || s.type === "focus") && img) s._capBg = siteColourUnder(img, page, s.scroll || [0, 0]);
   const domain = D.brand.domain;
   const big = (LAND ? 1 : VERT ? 0.82 : 0.9) * (s.textScale || 1);
 
@@ -794,8 +798,41 @@ function capHi() {
   for (let k = 0; k < 8 && lum(c) < 0.55; k++) c = mix(c, "#ffffff", 0.25);
   return (_capHi = contrast(c, "#ffffff") < 1.3 ? "#ffd84d" : c);
 }
-function renderCaption(c, vt) {
+// Average colour of the lower part of a website view over a shot's scroll (read from the
+// page picture at low resolution). Null when it can't be read.
+function siteColourUnder(img, page, scroll) {
+  try {
+    const k = img.naturalWidth / page.width, vh = 900;
+    const y0 = (Math.min(...scroll) + vh * 0.6) * k, y1 = Math.min(img.naturalHeight, (Math.max(...scroll) + vh) * k);
+    if (!(y1 > y0)) return null;
+    const c = document.createElement("canvas"); c.width = 24; c.height = 8;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.drawImage(img, 0, y0, img.naturalWidth, y1 - y0, 0, 0, 24, 8);
+    const d = g.getImageData(0, 0, 24, 8).data;
+    let r = 0, gg = 0, b = 0;
+    for (let i = 0; i < d.length; i += 4) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; }
+    const n = d.length / 4, h = (v) => Math.round(v / n).toString(16).padStart(2, "0");
+    return "#" + h(r) + h(gg) + h(b);
+  } catch (e) { return null; }
+}
+// The colour behind a scene: statement and number cards alternate the brand accent and background.
+function sceneBg(s) {
+  if (s._capBg) return s._capBg;
+  if (s.type === "statement" || s.type === "stat") {
+    const n = Number(String(s.id || "s1").slice(1)) || 1;
+    return contrast(theme.accent, theme.bg) >= 1.6 && n % 2 === 1 ? theme.accent : theme.bg;
+  }
+  return theme.bg;
+}
+let capInkFor = "";
+function renderCaption(c, vt, bgc) {
   const style = D.captionStyle || "pill";
+  if (style !== "bold" && bgc && bgc !== capInkFor) {
+    capInkFor = bgc;
+    const darkBg = lum(bgc) < 0.5;
+    capBox.style.color = darkBg ? "#ffffff" : lum(theme.fg) < 0.25 ? theme.fg : "#111114";
+    capBox.style.textShadow = [[3, 0.95], [12, 0.9], [28, 0.75], [52, 0.5]].map(([r, a]) => `0 0 ${r * u}px ${rgba(bgc, a)}`).join(", ");
+  }
   const key = c ? c.text + "|" + c.start : "";
   if (key !== capKey) {
     capKey = key;
@@ -822,8 +859,8 @@ function renderCaption(c, vt) {
       const active = vt >= w.t0 && vt < next;
       const said = vt >= w.t0;
       if (style === "karaoke") {
-        // Words brighten as they're spoken, softly: no colour flashes.
-        w.span.style.color = "#fff";
+        // Words come up to full strength as they're spoken, softly: no colour flashes.
+        w.span.style.color = "";
         w.span.style.opacity = 0.5 + 0.5 * easeOutCubic(range(vt, w.t0 - 0.06, w.t0 + 0.14));
       } else {
         // The whole phrase is readable at once; the spoken word lifts in the brand's highlight.
@@ -911,7 +948,7 @@ window.__seek = function (t) {
     b.e.style.transform = `translate(${b.x * W - b.size / 2 + Math.sin(t * 0.13 + i * 2) * W * 0.05}px, ${b.y * H - b.size / 2 + Math.cos(t * 0.11 + i) * H * 0.05}px)`;
   });
 
-  let cap = null, capVt = 0, leak = 0, leakPos = 0;
+  let cap = null, capVt = 0, capBg = null, leak = 0, leakPos = 0;
   scenes.forEach((sc, i) => {
     const { start, dur } = sc.s;
     const next = scenes[i + 1];
@@ -950,10 +987,10 @@ window.__seek = function (t) {
     if (t < end && D.captions && sc.s.captions) {
       const vt = lt - (sc.s.voiceStart || 0);
       const c = sc.s.captions.find((c) => vt >= c.start - 0.05 && vt < c.end + 0.15);
-      if (c) { cap = c; capVt = vt; }
+      if (c) { cap = c; capVt = vt; capBg = sceneBg(sc.s); }
     }
   });
-  if (D.captions) renderCaption(cap, capVt);
+  if (D.captions) renderCaption(cap, capVt, capBg);
   leakEl.style.opacity = leak * (theme.dark ? 0.55 : 0.35);
   leakEl.style.transform = `translateX(${lerp(-25, 25, leakPos)}%) rotate(${lerp(-8, 8, leakPos)}deg)`;
   const f = Math.floor(t * 24);

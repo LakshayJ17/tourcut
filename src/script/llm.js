@@ -66,7 +66,7 @@ const briefSchema = (direct, tones) => {
         voice: { type: "string", enum: VOICE_CHOICES().map((v) => v.id) },
         voice_effect: { type: "string", enum: FX_CHOICES },
         editing: { type: "string", enum: ["dynamic", "smooth"] },
-        captions: { type: "string", enum: ["karaoke", "bold"] },
+        captions: { type: "string", enum: ["subtitles", "karaoke", "bold", "none"] },
         why: { type: "string" },
       },
     };
@@ -223,7 +223,7 @@ export async function writeWithLLM(capture, opts, slots, chatJSON, log = () => {
 - voice: ${voiceList}
 - voice_effect: ${FX_CHOICES.map((k) => `${k} (${VOICE_FX[k].label})`).join(", ")}. Use "trailer" only for bold, dramatic brands.
 - editing: dynamic (zooms, whip pans) or smooth (calm)
-- captions: karaoke (each word lights up as it's spoken; suits most brands) or bold (big punchy social captions; for playful, energetic or consumer brands, and great in 9:16)
+- captions: subtitles (the line in clean type, quiet and editorial), karaoke (the same type, each word brightening as it's spoken), bold (big uppercase social captions, for loud consumer brands and 9:16 feeds), or none (no captions: the picture and voice carry it, for calm premium brands)
 - why: one short sentence explaining the choices.
 A calm finance tool, a playful consumer app and a developer tool should get very different choices.`
     : "";
@@ -254,7 +254,8 @@ Then: key_features: 3–7 specific features in plain words, most important first
         voice: VOICE_CHOICES().some((v) => v.id === p.voice) ? p.voice : undefined,
         voiceFx: FX_CHOICES.includes(p.voice_effect) ? p.voice_effect : undefined,
         style: ["dynamic", "smooth"].includes(p.editing) ? p.editing : undefined,
-        captionStyle: ["karaoke", "bold"].includes(p.captions) ? p.captions : undefined, // plain subtitles: only when the person picks them
+        captionStyle: { subtitles: "pill", karaoke: "karaoke", bold: "bold" }[p.captions],
+        captions: p.captions === "none" ? false : p.captions ? true : undefined,
         why: String(p.why || "").slice(0, 300),
       }).filter(([, v]) => v !== undefined && v !== ""),
     );
